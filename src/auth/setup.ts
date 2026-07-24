@@ -1,5 +1,6 @@
 import type { Env } from '../env.js';
 import { runMigrations } from '../db/migrate.js';
+import { provisionContacts } from '../contacts-gateway.js';
 import { renderNotConfigured } from '../static/wizard.js';
 import { refreshSimilarEdges, SIMILARITY_TOP_K, SIMILARITY_MIN_SCORE } from '../web/similarity.js';
 import { isAuthorizedForSetup } from './setup-auth.js';
@@ -69,7 +70,9 @@ export async function handleRoot(_req: Request, env: Env): Promise<Response> {
 // Jobs observados por trackCronOutcome (spec 70-grafo-higiene/76) — mesma lista
 // dos braços wireados em src/scheduled.ts (task-autocancel fica de fora, é
 // no-op opcional sem instrumentação). fleet-watchdog = spec 80-frota-agentes/89.
-const CRON_JOBS = ['backup', 'similar-repass', 'hygiene-digest', 'due-reminder', 'fleet-watchdog'] as const;
+// contacts-* = braços do módulo de contatos (fusão F3); sem o módulo bound eles
+// nunca rodam e aparecem aqui com o default 0/null — inofensivo.
+const CRON_JOBS = ['backup', 'similar-repass', 'hygiene-digest', 'due-reminder', 'fleet-watchdog', 'contacts-maint', 'contacts-gsync', 'contacts-backup'] as const;
 
 interface CronJobStatus { consecutive_failures: number; last_error: string | null; }
 
@@ -205,5 +208,9 @@ export async function handleProvision(req: Request, env: Env): Promise<Response>
   // deleted_at inexistente). Re-rodar é inofensivo (no máximo alguns SELECTs em
   // _migrations).
   await runMigrations(env);
+  // Fusão (F2): com o módulo de contatos bound, o MESMO provision aplica também
+  // o schema do vault de contatos — cada runner na sua tabela _migrations, em
+  // D1s separados. Sem o módulo, no-op.
+  await provisionContacts(env);
   return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } });
 }

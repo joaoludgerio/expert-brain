@@ -4,7 +4,7 @@
 //   "Personalizar" liga .home-editing na grid (o CSS revela as alças); os gestos
 //   (arrastar pelo título, puxar a borda, toggle de largura, subir/descer,
 //   ocultar) SÓ mexem no DOM — nada é persistido por gesto. [Salvar] = 1 POST
-//   /app/home/prefs { order, heights, sizes, hidden }; [Cancelar] = restaura o
+//   /app/home/prefs { order, heights, spans, hidden }; [Cancelar] = restaura o
 //   snapshot tirado ao entrar; [Restaurar padrão] = POST { reset: true } + reload.
 // - Ações inline do card "Pendências com você" (espelho do wirePendingActions do
 //   board): fetch + remoção otimista + toast; sem JS o form navega nativo
@@ -49,15 +49,35 @@ function wireToday(): void {
 // (os links dentro do h2 seguem navegando).
 const DRAG_THRESHOLD = 6;
 
+// Bloco de altura do resize (px): o arrasto vertical anda em saltos fixos —
+// tamanhos "em bloco", não pixel a pixel (rodada 6.2, pedido do dono).
+const HEIGHT_BLOCK = 80;
+
 const editing = (grid: HTMLElement): boolean => grid.classList.contains('home-editing');
 
 // Snapshot do estado visual ao ENTRAR no modo de edição — é o que o Cancelar
-// devolve, sem servidor: ordem dos itens, valor de --home-card-h de cada alvo
-// e as classes home-card-wide/home-card-hidden de cada item.
+// devolve, sem servidor: ordem dos itens, valor de --home-card-h de cada alvo,
+// a largura em quartos (home-span-N) e a classe home-card-hidden de cada item.
 interface LayoutSnapshot {
   order: HTMLElement[];
   heights: Array<{ el: HTMLElement; value: string }>;
-  classes: Array<{ el: HTMLElement; wide: boolean; hidden: boolean }>;
+  classes: Array<{ el: HTMLElement; span: number; hidden: boolean }>;
+}
+
+// ── Largura em quartos (rodada 6.2): home-span-1..4; span 4 leva o alias
+// home-card-wide (CSS legado). Helpers únicos de leitura/escrita da classe. ──
+const SPAN_CLASSES = ['home-span-1', 'home-span-2', 'home-span-3', 'home-span-4'];
+
+function currentSpan(item: HTMLElement): number {
+  for (let n = 4; n >= 1; n--) if (item.classList.contains('home-span-' + n)) return n;
+  return item.classList.contains('home-card-wide') ? 4 : 2;
+}
+
+function setSpan(item: HTMLElement, n: number): void {
+  const span = Math.min(4, Math.max(1, Math.round(n)));
+  for (const c of SPAN_CLASSES) item.classList.remove(c);
+  item.classList.add('home-span-' + span);
+  item.classList.toggle('home-card-wide', span === 4);
 }
 
 function takeSnapshot(grid: HTMLElement): LayoutSnapshot {
@@ -69,7 +89,7 @@ function takeSnapshot(grid: HTMLElement): LayoutSnapshot {
       .map((el) => ({ el, value: el.style.getPropertyValue('--home-card-h') })),
     classes: items.map((el) => ({
       el,
-      wide: el.classList.contains('home-card-wide'),
+      span: currentSpan(el),
       hidden: el.classList.contains('home-card-hidden'),
     })),
   };
@@ -87,9 +107,9 @@ function restoreSnapshot(grid: HTMLElement, snap: LayoutSnapshot): void {
     if (value) el.style.setProperty('--home-card-h', value);
     else el.style.removeProperty('--home-card-h');
   }
-  for (const { el, wide, hidden } of snap.classes) {
+  for (const { el, span, hidden } of snap.classes) {
     if (!el.isConnected) continue;
-    el.classList.toggle('home-card-wide', wide);
+    setSpan(el, span);
     el.classList.toggle('home-card-hidden', hidden);
     syncToggleLabels(el);
   }
@@ -101,7 +121,7 @@ function restoreSnapshot(grid: HTMLElement, snap: LayoutSnapshot): void {
 function collectLayout(grid: HTMLElement): {
   order: string[];
   heights: Record<string, number>;
-  sizes: Record<string, 'wide' | 'normal'>;
+  spans: Record<string, number>;
   hidden: string[];
 } {
   const order = Array.from(grid.children)
@@ -114,33 +134,27 @@ function collectLayout(grid: HTMLElement): {
     if (!box || Number.isNaN(px)) return;
     if (px !== Number(el.dataset.homeDefault)) heights[box] = px;
   });
-  // Largura: só cards COM toggle participam (a Atividade ocupa a linha inteira
-  // por CSS e fica de fora). data-home-wide-default vem do SSR.
-  const sizes: Record<string, 'wide' | 'normal'> = {};
-  grid.querySelectorAll<HTMLButtonElement>('.home-size-toggle').forEach((btn) => {
-    const item = btn.closest<HTMLElement>('[data-home-item]');
+  // Largura em quartos: só cards COM controles participam (a Atividade ocupa a
+  // linha inteira por CSS e fica de fora). data-home-span-default vem do SSR.
+  const spans: Record<string, number> = {};
+  grid.querySelectorAll<HTMLElement>('.home-width-controls').forEach((ctl) => {
+    const item = ctl.closest<HTMLElement>('[data-home-item]');
     const box = item?.dataset.homeItem;
     if (!item || !box) return;
-    const wideDefault = btn.dataset.homeWideDefault === '1';
-    const wide = item.classList.contains('home-card-wide');
-    if (wide !== wideDefault) sizes[box] = wide ? 'wide' : 'normal';
+    const span = currentSpan(item);
+    if (span !== Number(ctl.dataset.homeSpanDefault)) spans[box] = span;
   });
   const hidden = Array.from(grid.children)
     .filter((el) => (el as HTMLElement).dataset.homeItem && el.classList.contains('home-card-hidden'))
     .map((el) => (el as HTMLElement).dataset.homeItem as string);
-  return { order, heights, sizes, hidden };
+  return { order, heights, spans, hidden };
 }
 
-// Re-sincroniza aria-label/title dos toggles de largura e de ocultar com as
-// classes ATUAIS do card — o Cancelar restaura classes por fora dos handlers,
-// e sem isso o botão continuaria anunciando o estado descartado.
+// Re-sincroniza aria-label/title do toggle de ocultar com as classes ATUAIS do
+// card — o Cancelar restaura classes por fora dos handlers, e sem isso o botão
+// continuaria anunciando o estado descartado. (Os botões de largura ‹ › são
+// stateless: sempre "um quarto a menos/a mais".)
 function syncToggleLabels(item: HTMLElement): void {
-  const sizeBtn = item.querySelector<HTMLButtonElement>('.home-size-toggle');
-  if (sizeBtn) {
-    const label = item.classList.contains('home-card-wide') ? 'Reduzir card' : 'Expandir card';
-    sizeBtn.setAttribute('aria-label', label);
-    sizeBtn.title = label;
-  }
   const hideBtn = item.querySelector<HTMLButtonElement>('[data-home-hide]');
   if (hideBtn) {
     const label = item.classList.contains('home-card-hidden') ? 'Mostrar card' : 'Ocultar card';
@@ -149,17 +163,14 @@ function syncToggleLabels(item: HTMLElement): void {
   }
 }
 
-// Toggle de LARGURA do card: normal (1 coluna) ↔ expandido (linha inteira).
-// Só mexe no DOM — a persistência é do Salvar (rodada 6).
-function wireSizeToggles(grid: HTMLElement): void {
-  grid.querySelectorAll<HTMLButtonElement>('.home-size-toggle').forEach((btn) => {
+// Botões ‹ › de LARGURA (rodada 6.2): um quarto a menos/a mais por clique.
+// Só mexe no DOM — a persistência é do Salvar.
+function wireWidthButtons(grid: HTMLElement): void {
+  grid.querySelectorAll<HTMLButtonElement>('[data-home-width]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const item = btn.closest<HTMLElement>('[data-home-item]');
       if (!item || !editing(grid)) return;
-      const wide = item.classList.toggle('home-card-wide');
-      const label = wide ? 'Reduzir card' : 'Expandir card';
-      btn.setAttribute('aria-label', label);
-      btn.title = label;
+      setSpan(item, currentSpan(item) + (btn.dataset.homeWidth === 'plus' ? 1 : -1));
     });
   });
 }
@@ -290,8 +301,36 @@ function startResize(rz: HTMLElement, target: HTMLElement, down: PointerEvent): 
   }
 
   const onMove = (e: PointerEvent): void => {
-    const h = Math.min(max, Math.max(min, Math.round(startH + (e.clientY - startY))));
+    // Altura em BLOCOS de 80px (rodada 6.2: "escolhe um bloco de pixels e só
+    // deixa personalizar nessa estrutura") — o arrasto salta de bloco em bloco.
+    const raw = startH + (e.clientY - startY);
+    const h = Math.min(max, Math.max(min, Math.round(raw / HEIGHT_BLOCK) * HEIGHT_BLOCK));
     target.style.setProperty('--home-card-h', `${h}px`);
+  };
+  const onUp = (): void => {
+    rz.removeEventListener('pointermove', onMove);
+    rz.removeEventListener('pointerup', onUp);
+    rz.removeEventListener('pointercancel', onUp);
+    rz.classList.remove('active');
+  };
+  rz.addEventListener('pointermove', onMove);
+  rz.addEventListener('pointerup', onUp);
+  rz.addEventListener('pointercancel', onUp);
+}
+
+// Alça LATERAL (rodada 6.3, "não dá para arrastar para os lados"): barrinha na
+// borda direita do card arrasta a LARGURA com snap por quarto do grid (1..4).
+function startResizeWidth(rz: HTMLElement, item: HTMLElement, down: PointerEvent): void {
+  down.preventDefault();
+  const startX = down.clientX;
+  const quarter = (item.parentElement?.getBoundingClientRect().width ?? 0) / 4;
+  const startSpan = currentSpan(item);
+  rz.classList.add('active');
+  if (typeof rz.setPointerCapture === 'function') {
+    try { rz.setPointerCapture(down.pointerId); } catch { /* noop */ }
+  }
+  const onMove = (e: PointerEvent): void => {
+    if (quarter > 0) setSpan(item, startSpan + Math.round((e.clientX - startX) / quarter));
   };
   const onUp = (): void => {
     rz.removeEventListener('pointermove', onMove);
@@ -307,7 +346,7 @@ function startResize(rz: HTMLElement, target: HTMLElement, down: PointerEvent): 
 function wireArrange(): void {
   const grid = document.querySelector<HTMLElement>('.home-grid');
   if (!grid) return;
-  wireSizeToggles(grid);
+  wireWidthButtons(grid);
   wireEditControls(grid);
 
   grid.addEventListener('pointerdown', (e) => {
@@ -316,6 +355,13 @@ function wireArrange(): void {
     // o título é título e a borda é borda.
     if (!editing(grid)) return;
     const el = e.target as HTMLElement;
+
+    const rzw = el.closest<HTMLElement>('.home-resize-w');
+    if (rzw) {
+      const container = rzw.closest<HTMLElement>('[data-home-item]');
+      if (container && container.querySelector('.home-width-controls')) startResizeWidth(rzw, container, e);
+      return;
+    }
 
     const rz = el.closest<HTMLElement>('.home-resize');
     if (rz) {
@@ -327,11 +373,11 @@ function wireArrange(): void {
       return;
     }
 
-    const handle = el.closest<HTMLElement>('.home-box-handle');
-    if (!handle) return;
-    // Links e controles dentro do título continuam clicáveis — drag só arma com movimento.
-    if (el.closest('a, button, input, form')) return;
-    const item = handle.closest<HTMLElement>('[data-home-item]');
+    // Rodada 6.1: em edição o card INTEIRO arrasta — o título era alvo pequeno
+    // demais. Links, botões e forms continuam clicáveis (drag só arma com
+    // movimento, e pointerdown neles é ignorado).
+    if (el.closest('a, button, input, textarea, select, form')) return;
+    const item = el.closest<HTMLElement>('[data-home-item]');
     if (!item || item.parentElement !== grid) return;
     startDrag(grid, item, e);
   });
@@ -351,6 +397,15 @@ function wireEditMode(grid: HTMLElement): void {
 
   const enter = (): void => {
     snapshot = takeSnapshot(grid);
+    // Prima --home-card-h com o default onde não há altura salva: em edição a
+    // altura é REAL (min-height no CSS) e todo card responde à alça, inclusive
+    // os de conteúdo curto. O collectLayout descarta o que for igual ao default
+    // e o Cancelar devolve o inline original do snapshot.
+    document.querySelectorAll<HTMLElement>('[data-home-box]').forEach((el) => {
+      if (!el.style.getPropertyValue('--home-card-h') && el.dataset.homeDefault) {
+        el.style.setProperty('--home-card-h', `${el.dataset.homeDefault}px`);
+      }
+    });
     grid.classList.add('home-editing');
     toggle.setAttribute('aria-pressed', 'true');
   };
@@ -378,7 +433,10 @@ function wireEditMode(grid: HTMLElement): void {
         const res = await appFetch('/app/home/prefs', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(collectLayout(grid)),
+          // sizes:{} LIMPA o legado normal|wide no servidor — depois do 1o Salvar
+          // do modelo de quartos, spans é a única verdade de largura (senão um
+          // wide antigo ressuscitaria quando o span voltasse ao default).
+          body: JSON.stringify({ ...collectLayout(grid), sizes: {} }),
         });
         if (!res.ok) throw new Error(`prefs ${res.status}`);
         toast('Layout salvo.', 'ok');
