@@ -76,6 +76,22 @@ function formatDate(ts: number): string {
   return `${d}/${mo}/${y}`;
 }
 
+// Selo de validade do fato (migration 0031): proposta, confirmada ou substituída,
+// com a data de referência quando a nota tem `as_of`. Nota sem validade e sem
+// `as_of` não ganha selo. Substituída aponta pra nota que a substituiu.
+function validityBadgeHtml(n: { validity?: string | null; as_of?: number | null; superseded_by?: string | null }): string {
+  const when = n.as_of != null ? formatDate(n.as_of) : '';
+  if (!n.validity) {
+    return when ? `<span class="validity-badge" title="Data de referência do fato">vale em ${when}</span>` : '';
+  }
+  const label = n.validity === 'proposed' ? 'proposta' : n.validity === 'confirmed' ? 'confirmada' : 'substituída';
+  const text = when ? `${label} · ${when}` : label;
+  if (n.validity === 'superseded' && n.superseded_by) {
+    return `<a class="validity-badge validity-superseded" href="/app/notes/${esc(n.superseded_by)}" title="Abrir a nota que substituiu esta">${text} →</a>`;
+  }
+  return `<span class="validity-badge validity-${esc(n.validity)}">${text}</span>`;
+}
+
 // Primeira linha (título/tldr derivado), truncada. Vazia → cai no corpo inteiro.
 // Duplica o helper de mesmo nome em inbox.ts/home.ts (nenhum util compartilhado
 // pra isto no repo — ver comentário equivalente nesses arquivos).
@@ -654,6 +670,7 @@ export async function handleNoteDetail(req: Request, env: Env, id: string): Prom
       <div class="note-edit-titlerow">
         <textarea class="note-edit-title" data-field="title" maxlength="200" rows="1" placeholder="Título da nota" aria-label="Título da nota" title="Enter salva, Esc cancela">${esc(note.title)}</textarea>
         ${isPrivate ? '<span class="private-badge" title="Nota privada — invisível pra credenciais sem escopo private">🔒 privada</span>' : ''}
+        ${validityBadgeHtml(note)}
         <div class="note-actions-menu" data-note-menu>
           <button type="button" class="note-actions-trigger" data-menu-trigger aria-label="Ações da nota" aria-haspopup="true" aria-expanded="false">${DOTS_SVG}</button>
           <div class="note-actions-pop" data-menu-pop hidden>

@@ -2638,6 +2638,38 @@ select.panel-form-input { cursor: pointer; }
   white-space: nowrap;
 }
 
+/* Selo de validade do fato (proposta / confirmada / substituída), no detalhe da
+   nota, ao lado do selo de privacidade. Mesma forma, cor por estado. */
+.validity-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.validity-badge.validity-proposed {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: var(--warning-border);
+}
+.validity-badge.validity-confirmed {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: var(--success-border);
+}
+.validity-badge.validity-superseded {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
 /* Compact rows */
 .note-row {
   display: grid;

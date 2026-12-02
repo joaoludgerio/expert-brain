@@ -61,6 +61,23 @@ describe('runTaskAutocancel (spec 32)', () => {
     expect((await getTask('sem-due')).status).toBe('open');
   });
 
+  it('comentario recente conta como atividade: task vencida e sem edicao nao e cancelada', async () => {
+    const now = Date.now();
+    await seed('comentada', { due_at: now - 100 * DAY, updated_at: now - 100 * DAY });
+    await seed('comentario-velho', { due_at: now - 100 * DAY, updated_at: now - 100 * DAY });
+    const addComment = (id: string, task: string, at: number) =>
+      E.DB.prepare(
+        `INSERT INTO task_comments (id, task_id, author, body, created_at) VALUES (?, ?, 'agent', 'nota', ?)`
+      ).bind(id, task, at).run();
+    await addComment('c1', 'comentada', now - 2 * DAY);
+    await addComment('c2', 'comentario-velho', now - 60 * DAY);
+
+    const r = await runTaskAutocancel({ ...E, TASK_AUTOCANCEL_AFTER_DAYS: '30' }, now);
+    expect(r.canceled).toBe(1);
+    expect((await getTask('comentada')).status).toBe('open');
+    expect((await getTask('comentario-velho')).status).toBe('canceled');
+  });
+
   it('var invalida (nao-numero / <= 0) => no-op', async () => {
     const now = Date.now();
     await seed('t2', { due_at: now - 100 * DAY, updated_at: now - 100 * DAY });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildServerInstructions, TOOL_NAMES } from '../src/mcp/instructions.js';
+import { buildServerInstructions, TOOL_NAMES, BASE_INSTRUCTIONS_BUDGET } from '../src/mcp/instructions.js';
 
 // Marca de origem (política de marca, decisão 17/07/2026 + rollout 18/07): o
 // handshake ABRE com o bloco neutro de origem Expert Integrado — informação de
@@ -42,6 +42,19 @@ describe('buildServerInstructions', () => {
     expect(TOOL_NAMES).toHaveLength(31);
     for (const name of TOOL_NAMES) {
       expect(text, `instructions devem citar a tool ${name}`).toContain(name);
+    }
+  });
+
+  it('texto base cabe no teto do cliente (4096) com folga pro bloco do dono', () => {
+    const text = buildServerInstructions(null);
+    expect(BASE_INSTRUCTIONS_BUDGET).toBeLessThan(4096);
+    expect(text.length).toBeLessThanOrEqual(BASE_INSTRUCTIONS_BUDGET);
+  });
+
+  it('ensina a validade de fato (as_of, validity, supersedes)', () => {
+    const text = buildServerInstructions(null);
+    for (const term of ['as_of', 'validity: proposed', 'supersedes']) {
+      expect(text).toContain(term);
     }
   });
 

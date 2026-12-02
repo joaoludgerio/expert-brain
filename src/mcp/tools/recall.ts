@@ -15,7 +15,7 @@ const inputSchema = {
 
 const DESCRIPTION = `Hybrid cross-domain search in the vault (vector + FTS).
 
-Returns up to \`limit\` results balanced by domain (at most 3 per domain, up to 5 distinct domains).
+Returns up to \`limit\` results ordered by relevance, with a light domain balance: in every block of 15 results no single domain takes more than 8, so a dominant domain cannot crowd everything else out and a weak note never displaces a strong one just to add variety.
 Returns only {id, title, domain, kind, tldr} — NEVER the body. To read the body, call get_note(id).
 
 Query in any language — the embedding model is multilingual and matches across languages. A Portuguese query can surface English notes and vice versa.
@@ -26,7 +26,7 @@ IMPORTANT: read ALL returned domains before answering. The valuable match often 
 
 DOMAINS_FILTER SEMANTICS: the filter does TWO things — (a) restricts results to notes that contain at least one of the listed domains (matches on any domain in the note, not just the primary) AND (b) pulls every note in those domains into the pool even if they didn't match the query semantically. So recall("anything", domains_filter=["X"]) returns "notes in domain X, ordered by relevance to the query, with semantic matches ranked above domain-only matches". Use this when the user asks "show me everything I have on X".
 
-WHEN domains_filter IS SET, the cross-domain balancing is TURNED OFF (you already scoped the search explicitly): results come strictly ordered by relevance (semantic matches > keyword matches > domain-only matches by recency) and \`limit\` is respected in full — no 3-per-domain / 5-domain cap. To enumerate a whole domain, paginate with \`offset\`: call limit=30, offset=0, then offset=30, then offset=60, until a page returns fewer than \`limit\` results. Up to 200 notes per domain are reachable this way. WITHOUT a filter, the exploratory balancing applies (at most 3 per domain, up to 5 distinct domains, ~15 results) and \`offset\` slices the balanced result.
+WHEN domains_filter IS SET, the cross-domain balancing is TURNED OFF (you already scoped the search explicitly): results come strictly ordered by relevance (semantic matches > keyword matches > domain-only matches by recency) and \`limit\` is respected in full — no per-domain cap. To enumerate a whole domain, paginate with \`offset\`: call limit=30, offset=0, then offset=30, then offset=60, until a page returns fewer than \`limit\` results. Up to 200 notes per domain are reachable this way. WITHOUT a filter, the light balance above applies, \`limit\` is respected in full (up to 30) and \`offset\` pages through the same ordering (offset=15 continues where the first 15 stopped; the semantic pool is the top 60 vector matches plus keyword matches).
 
 SCORE (spec 71/74): each result carries \`score\` — the RAW cosine similarity from the vector index (bge-m3), NOT a calibrated probability. Reference bands: >= 0.80 near-duplicate territory (if you are about to save_note something like it, STOP and read that note first), 0.60-0.79 related (link candidate), < 0.60 weak. \`score: null\` means the note entered the results via keyword (FTS) or domain retrieval only — no vector metric available; null is honest, do not invent one.
 
@@ -42,6 +42,47 @@ interface RecallHit {
   allDomains: string[];
   // Validade de fato (migration 0031) — viram as_of/validity/superseded_by no output.
   created_at: number; as_of?: number | null; validity?: string | null; superseded_by?: string | null;
+}
+
+// Cobertura da porta semântica (spec 78): top-60 do Vectorize. Com 30, nota
+// relevante fora da janela e sem match de keyword era inalcançável.
+const VECTOR_TOP_K = 60;
+
+// Equilíbrio leve por domínio (spec 78, adaptado): o pool já vem em ordem de
+// relevância; a cada bloco de DIVERSITY_BLOCK resultados, um domínio primário
+// ocupa no máximo DIVERSITY_CAP posições. Quem estoura o teto NÃO é descartado:
+// fica pro bloco seguinte (ou completa o bloco atual se não houver mais ninguém).
+// O balanceador antigo (3 por domínio, 5 domínios) jogava fora os hits 4+ do
+// domínio dominante e devolvia no máximo ~15, mesmo com limit=30: num vault em
+// que dois domínios concentram a maior parte das notas, sobravam 9 resultados e
+// nota fraca de outro domínio passava na frente de nota forte.
+// A ordenação é determinística e NÃO depende de limit/offset, então as páginas
+// são disjuntas. `need` só evita ordenar o pool inteiro à toa.
+export const DIVERSITY_BLOCK = 15;
+export const DIVERSITY_CAP = 8;
+
+export function diversifyByDomain<T extends { domain: string }>(pool: T[], need: number): T[] {
+  const out: T[] = [];
+  let remaining = pool;
+  while (remaining.length > 0 && out.length < need) {
+    const block: T[] = [];
+    const deferred: T[] = [];
+    const perDomain = new Map<string, number>();
+    let i = 0;
+    for (; i < remaining.length && block.length < DIVERSITY_BLOCK; i++) {
+      const h = remaining[i];
+      const count = perDomain.get(h.domain) ?? 0;
+      if (count >= DIVERSITY_CAP) { deferred.push(h); continue; }
+      perDomain.set(h.domain, count + 1);
+      block.push(h);
+    }
+    const rest = remaining.slice(i);
+    // Pool acabou antes de fechar o bloco: completa com os adiados, em ordem.
+    while (block.length < DIVERSITY_BLOCK && deferred.length > 0) block.push(deferred.shift()!);
+    out.push(...block);
+    remaining = [...deferred, ...rest];
+  }
+  return out;
 }
 
 interface RecallInput { query: string; limit?: number; offset?: number; domains_filter?: string[]; }
@@ -72,12 +113,12 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
       const offset = input.offset ?? 0;
       const vec = await embed(env, input.query);
       const [vectorMatches, ftsRows] = await Promise.all([
-        queryVector(env, vec, 30),
+        queryVector(env, vec, VECTOR_TOP_K),
         ftsSearch(env, input.query, 30, false, seePrivate),
       ]);
 
       const ids = new Set<string>();
-      // Score por id (spec 74): cosseno cru do Vectorize. Id repetido no top-30
+      // Score por id (spec 74): cosseno cru do Vectorize. Id repetido no top-K
       // fica com o MAIOR score. Quem entra no pool só via FTS/domínio não tem
       // métrica vetorial — sai como null no shape final.
       const scoreById = new Map<string, number>();
@@ -120,7 +161,7 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
       if (ids.size === 0) return toolSuccess({ results: [] });
 
       // Hidratação chunkada em lotes de 100 (getNotesByIds) — o pool pode chegar a
-      // 30 (vetor) + 30 (FTS) + 200 (domain retrieval) = até 260 ids únicos, bem
+      // 60 (vetor) + 30 (FTS) + 200 (domain retrieval) = até 290 ids únicos, bem
       // acima do cap de ~100 binds por statement do D1 (que faria a query estourar
       // em runtime com "too many SQL variables"). getNotesByIds também aplica o
       // NON_TASK_FILTER — defesa em profundidade contra qualquer id de task no pool.
@@ -163,28 +204,14 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
       let picked: RecallHit[];
       if (input.domains_filter?.length) {
         // COM filtro explícito, o usuário já escopou a busca — desligamos o
-        // balanceador cross-domain (que capava em ~3 primárias/domínio + 5
-        // domínios) e servimos o pool ordenado por relevância, respeitando
+        // equilíbrio por domínio e servimos o pool ordenado por relevância, respeitando
         // limit+offset integralmente. É isso que habilita enumerar um domínio
         // inteiro paginando (offset=0, offset=limit, ...).
         picked = pool.slice(offset, offset + limit);
       } else {
-        // SEM filtro: balanceador cross-domain exploratório INALTERADO (máx 3 por
-        // domínio primário, 5 domínios distintos), depois um slice(offset) por
-        // cima pra semântica uniforme de paginação.
-        const perDomain = new Map<string, number>();
-        const distinctDomains = new Set<string>();
-        const balanced: RecallHit[] = [];
-        for (const h of pool) {
-          const count = perDomain.get(h.domain) ?? 0;
-          if (count >= 3) continue;
-          if (!distinctDomains.has(h.domain) && distinctDomains.size >= 5) continue;
-          perDomain.set(h.domain, count + 1);
-          distinctDomains.add(h.domain);
-          balanced.push(h);
-          if (balanced.length >= offset + limit) break;
-        }
-        picked = balanced.slice(offset, offset + limit);
+        // SEM filtro: relevância com equilíbrio leve por domínio (diversifyByDomain),
+        // e limit/offset respeitados por inteiro em cima dessa ordenação.
+        picked = diversifyByDomain(pool, offset + limit).slice(offset, offset + limit);
       }
 
       // Strip allDomains before returning — it's only used internally for
