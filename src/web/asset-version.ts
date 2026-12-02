@@ -14,7 +14,7 @@ export const ASSET_HASHES: Record<string, string> = {
   "sim-worker.bundle.js": "2b1cd681554f",
   "home.bundle.js": "1d183435ad68",
   "journal.bundle.js": "751bb6d7e745",
-  "styles.css": "e16eb5ca7d4f",
+  "styles.css": "1a0e84b0c19d",
   "config.bundle.js": "b3d6c40b3ce9"
 };
 
