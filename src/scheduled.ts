@@ -60,7 +60,7 @@ export async function trackCronOutcome(env: Env, job: string, ok: boolean, messa
       await env.GRAPH_CACHE.put('cron:last_error', errValue);
     }
     if (n >= 2) {
-      await sendTelegram(env, `⚠️ expert-brain: cron '${job}' falhou ${n} vezes seguidas — ${message ?? 'sem detalhe'}`);
+      await sendTelegram(env, `⚠️ expert-brain: cron '${job}' falhou ${n} vezes seguidas: ${message ?? 'sem detalhe'}`);
     }
   } catch (e) {
     console.error('cron alerting failed (ignorado, cron segue)', e);

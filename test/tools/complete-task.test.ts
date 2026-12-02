@@ -55,4 +55,24 @@ describe('complete_task', () => {
     const row = await E.DB.prepare(`SELECT body FROM notes WHERE id='t1'`).first();
     expect((row.body.match(/\*\*Resultado:\*\*/g) || []).length).toBe(1);
   });
+
+  it('avisa quando conclui com subtask aberta, e fica calado quando o checklist está fechado', async () => {
+    await E.DB.prepare(
+      `INSERT INTO task_subtasks (id,task_id,title,position,done_at,created_at) VALUES ('sub_a','t1','Feita',1,5,1),('sub_b','t1','Faltou',2,null,1)`
+    ).run();
+    const open = JSON.parse((await reg().complete_task({ id: 't1' })).content[0].text);
+    expect(open.status).toBe('done');
+    expect(open.open_subtasks).toEqual([{ id: 'sub_b', title: 'Faltou' }]);
+    expect(open.warning).toContain('1 unchecked');
+
+    await E.DB.prepare(
+      `INSERT INTO notes ${COLS} VALUES ('t2','Outra','corpo','t2','["operations"]','task',1,1,null,'open',null,null,null)`
+    ).run();
+    await E.DB.prepare(
+      `INSERT INTO task_subtasks (id,task_id,title,position,done_at,created_at) VALUES ('sub_c','t2','Feita',1,5,1)`
+    ).run();
+    const clean = JSON.parse((await reg().complete_task({ id: 't2' })).content[0].text);
+    expect(clean.open_subtasks).toBeUndefined();
+    expect(clean.warning).toBeUndefined();
+  });
 });

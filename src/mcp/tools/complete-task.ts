@@ -4,6 +4,7 @@ import { safeToolHandler, toolError, toolSuccess, noteUrl, writeActor } from '..
 import { completeTask, getTaskById, clearTaskClaim } from '../../db/queries.js';
 import { formatBrtDateTime } from '../../util/time.js';
 import { resolveTaskVis } from './user-ref.js';
+import { listTaskSubtasks } from '../../db/subtasks.js';
 
 const inputSchema = {
   id: z.string().min(1).describe('The task id to complete.'),
@@ -19,7 +20,7 @@ Sets status='done' and completed_at=now. If you pass \`outcome\`, it is appended
 
 IDEMPOTENT: calling complete_task on a task that is ALREADY done is a safe no-op — it does NOT re-append the outcome or move completed_at; it returns { already_done: true } with the original completed_at. Safe under network retries.
 
-Completing a task does NOT auto-check its checklist (subtasks) — an unfinished checklist never blocks completion either. If items were in fact delivered, tick them FIRST via update_subtask, then complete.
+Completing a task does NOT auto-check its checklist (subtasks) — an unfinished checklist never blocks completion either. If items were in fact delivered, tick them FIRST via update_subtask, then complete. When the task is completed with unchecked items, the response carries \`open_subtasks\` and a \`warning\`: tick what was delivered, or tell the user what was left undone — do not leave a done card with a silent open checklist.
 
 Optional \`expected_updated_at\` guards against concurrent writes (see update_task). Returns updated_at so you can chain it as the next expected_updated_at.`;
 
@@ -81,6 +82,11 @@ export function registerCompleteTask(server: any, env: Env, auth: AuthContext): 
 
       // Sucesso: usar os valores efetivamente persistidos (não hardcodar `now`).
       const task = result;
+      // Checklist aberto não bloqueia a conclusão, mas não pode passar em silêncio:
+      // o board acumulava cards concluídos com itens abertos sem ninguém notar.
+      const openSubtasks = (await listTaskSubtasks(env, task.id))
+        .filter((s) => s.done_at === null)
+        .map((s) => ({ id: s.id, title: s.title }));
       return toolSuccess({
         id: task.id,
         title: task.title,
@@ -89,6 +95,10 @@ export function registerCompleteTask(server: any, env: Env, auth: AuthContext): 
         completed_brt: task.completed_at != null ? formatBrtDateTime(task.completed_at) : null,
         updated_at: task.updated_at,
         url: noteUrl(env, task.id),
+        ...(openSubtasks.length > 0 ? {
+          open_subtasks: openSubtasks,
+          warning: `Task completed with ${openSubtasks.length} unchecked subtask(s). Tick the delivered ones via update_subtask, or tell the user what was left undone.`,
+        } : {}),
       });
     }) as any
   );

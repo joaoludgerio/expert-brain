@@ -76,7 +76,14 @@ export interface NoteRow {
   deleted_at?: number | null; // soft-delete: null = viva, timestamp = na lixeira
   private?: number; // selo de privacidade (spec 31): 0 = pública (default), 1 = privada
   origin_note_id?: string | null; // menções (spec 62): nota que originou a task ("Criar task desta nota")
+  // Validade de fato (migration 0031): data de referência, status e substituta.
+  as_of?: number | null;
+  validity?: NoteValidity | null;
+  superseded_by?: string | null;
 }
+
+export const NOTE_VALIDITIES = ['proposed', 'confirmed', 'superseded'] as const;
+export type NoteValidity = typeof NOTE_VALIDITIES[number];
 
 export interface EdgeRow {
   id: string; from_id: string; to_id: string;
@@ -92,9 +99,9 @@ export async function insertNote(env: Env, n: NoteRow, actor?: string | null): P
   await env.DB.prepare(
     // `private` (spec 31): parâmetro aditivo, default 0 (pública). Chamadas que não
     // passam n.private caem no DEFAULT da coluna — zero mudança de comportamento.
-    `INSERT INTO notes (id,title,body,tldr,domains,kind,private,created_by,updated_by,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`
-  ).bind(n.id, n.title, n.body, n.tldr, n.domains, n.kind, n.private ?? 0, actor ?? null, actor ?? null, n.created_at, n.updated_at).run();
+    `INSERT INTO notes (id,title,body,tldr,domains,kind,private,as_of,validity,created_by,updated_by,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+  ).bind(n.id, n.title, n.body, n.tldr, n.domains, n.kind, n.private ?? 0, n.as_of ?? null, n.validity ?? null, actor ?? null, actor ?? null, n.created_at, n.updated_at).run();
 }
 
 // Retorna true se a edge foi inserida; false se já existia (INSERT OR IGNORE na
@@ -202,6 +209,10 @@ export interface NotePatch {
   // update_note só passa 1 (marcar); desmarcar (0) é exclusivo da UI logada do dono
   // (setNotePrivate via POST /app/notes/{id}/private). Omitir → não mexe.
   private?: 0 | 1;
+  // Validade de fato (migration 0031). null LIMPA o campo; omitir não mexe.
+  as_of?: number | null;
+  validity?: NoteValidity | null;
+  superseded_by?: string | null;
   updated_at: number;
 }
 
@@ -227,6 +238,9 @@ export async function updateNote(
   if (patch.domains !== undefined) { fields.push('domains = ?'); values.push(patch.domains); }
   if (patch.kind !== undefined) { fields.push('kind = ?'); values.push(patch.kind); }
   if (patch.private !== undefined) { fields.push('private = ?'); values.push(patch.private); }
+  if (patch.as_of !== undefined) { fields.push('as_of = ?'); values.push(patch.as_of); }
+  if (patch.validity !== undefined) { fields.push('validity = ?'); values.push(patch.validity); }
+  if (patch.superseded_by !== undefined) { fields.push('superseded_by = ?'); values.push(patch.superseded_by); }
   fields.push('updated_at = ?'); values.push(patch.updated_at);
   // Autoria (spec 17): COALESCE preserva o updated_by anterior quando o caller não
   // passa actor (edições web/legadas) — bind null vira no-op, zero mudança.
@@ -432,10 +446,16 @@ function sanitizeFtsQuery(raw: string, prefix = false): string | null {
 // de task no pool é dropado aqui — defesa em profundidade pro recall (o retrieval por
 // domínio já exclui task, mas isto garante que nenhuma fonte futura de ids reabra o
 // vazamento). Seleciona só as 5 colunas leves que o recall usa (sem body).
+// Shape da hidratação em lote (recall, save_note, update_note): os campos de
+// validade (migration 0031) vêm juntos pra o recall devolver idade e status sem
+// uma segunda consulta.
+export type HydratedNote = Pick<NoteRow,
+  'id'|'title'|'tldr'|'domains'|'kind'|'created_at'|'as_of'|'validity'|'superseded_by'>;
+
 export async function getNotesByIds(
   env: Env, ids: string[], includePrivate = false
-): Promise<Array<Pick<NoteRow,'id'|'title'|'tldr'|'domains'|'kind'>>> {
-  const out: Array<Pick<NoteRow,'id'|'title'|'tldr'|'domains'|'kind'>> = [];
+): Promise<HydratedNote[]> {
+  const out: HydratedNote[] = [];
   if (ids.length === 0) return out;
   // Selo de privacidade (spec 31): default false appenda `AND private = 0`. O Vectorize
   // pode devolver ids de notas privadas no top-30; elas caem AQUI na hidratação pra
@@ -445,9 +465,9 @@ export async function getNotesByIds(
     const chunk = ids.slice(i, i + 100);
     const ph = chunk.map(() => '?').join(',');
     const r = await env.DB.prepare(
-      `SELECT id, title, tldr, domains, kind FROM notes
+      `SELECT id, title, tldr, domains, kind, created_at, as_of, validity, superseded_by FROM notes
        WHERE id IN (${ph}) AND deleted_at IS NULL AND ${NON_TASK_FILTER}${priv}`
-    ).bind(...chunk).all<Pick<NoteRow,'id'|'title'|'tldr'|'domains'|'kind'>>();
+    ).bind(...chunk).all<HydratedNote>();
     out.push(...(r.results ?? []));
   }
   return out;

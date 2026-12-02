@@ -45,17 +45,17 @@ export function buildDueDigest(tasks: TaskRow[], now: number, workerUrl?: string
 
   // Contadores de cabeçalho sempre refletem o TOTAL real, não as linhas exibidas.
   const render = (nRecent: number, nToday: number): string => {
-    const parts: string[] = [`📋 Tasks pra hoje — ${tasks.length}`];
+    const parts: string[] = [`📋 Tasks pra hoje: ${tasks.length}`];
     if (overdue.length) {
       parts.push('', `⚠️ Atrasadas (${overdue.length}):`, ...recent.slice(0, nRecent).map(line));
       const hidden = recent.length - nRecent;
-      if (hidden > 0) parts.push(`…e mais ${hidden} — ${tasksUrl}`);
-      if (oldCount > 0) parts.push(`…e mais ${oldCount} atrasada(s) há 14+ dias — revisar em ${tasksUrl}`);
+      if (hidden > 0) parts.push(`…e mais ${hidden}: ${tasksUrl}`);
+      if (oldCount > 0) parts.push(`…e mais ${oldCount} atrasada(s) há 14+ dias, revisar em ${tasksUrl}`);
     }
     if (today.length) {
       parts.push('', `Vence hoje (${today.length}):`, ...today.slice(0, nToday).map(line));
       const hidden = today.length - nToday;
-      if (hidden > 0) parts.push(`…e mais ${hidden} — ${tasksUrl}`);
+      if (hidden > 0) parts.push(`…e mais ${hidden}: ${tasksUrl}`);
     }
     return parts.join('\n');
   };

@@ -116,7 +116,7 @@ const FIXTURE_COUNTS: Record<string, number> = {
   task_subtasks: 0,
   // Spec 93 adicionou 0030 (task_deps) — entra vazia no fixture.
   task_deps: 0,
-  _migrations: 30,
+  _migrations: 31,
 };
 
 beforeAll(async () => {
@@ -149,7 +149,7 @@ describe('snapshot — dump e manifest (spec 67)', () => {
     }
     // Versão do schema = último id de _migrations; mídia só REFERENCIADA (keys).
     // Bump pra 0030 (spec 93 — dependências entre tasks / blocked_by).
-    expect(manifest.schema_version).toBe('0030_task_deps');
+    expect(manifest.schema_version).toBe('0031_fact_validity');
     expect(manifest.media_r2_keys).toEqual(['sha256/feedface.jpg']);
     expect(manifest.created_at).toBe(NOW);
   });

@@ -64,7 +64,7 @@ export async function runFleetWatchdog(env: Env, nowMs: number): Promise<Watchdo
         const hours = Math.floor(silence / 3600_000);
         alerts.push(
           `⚠️ frota: ${u.name} está MUDO há ${hours}h (último beat ${formatBrtShort(seen)}). ` +
-          `Heartbeat esperado a cada 30min — verificar o dispositivo.`
+          `Heartbeat esperado a cada 30min, verificar o dispositivo.`
         );
         await env.GRAPH_CACHE.put(alertedKey, String(nowMs));
         await env.GRAPH_CACHE.put(streakKey, '0');

@@ -4,7 +4,7 @@ import { newId } from '../../util/id.js';
 import { safeToolHandler, toolError, toolSuccess, noteUrl, writeActor, canSeePrivate } from '../helpers.js';
 import {
   EDGE_TYPES, KNOWLEDGE_KINDS, type EdgeType, type NoteKind,
-  insertEdge, insertNote, insertTags, getNoteById, getNotesByIds,
+  insertEdge, insertNote, insertTags, getNoteById, getNotesByIds, updateNote,
   findSimilarActiveNotesByTitle, findActiveNoteIdByTag,
 } from '../../db/queries.js';
 import { validateDomains, coalesceTldr } from '../../db/validation.js';
@@ -15,6 +15,7 @@ import {
 } from '../../web/similarity.js';
 import { isLazyWhy, lazyWhyError } from '../why-quality.js';
 import { applyMentions } from '../mentions.js';
+import { parseAsOf, asOfError } from '../validity.js';
 
 const edgeSchema = z.object({
   to_id: z.string().min(1),
@@ -42,6 +43,15 @@ const inputSchema = {
   ),
   mentions: z.array(z.string().min(1)).optional().describe(
     'Optional CONTACT entity ids this note is about (people/companies from the Contacts vault). Get the id FIRST via get_contact_by_phone / search_contacts / list_contacts — do NOT pass a free-text name (it would create a phantom mention on typo/homonym). Each mention links the note to the contact, fires a `mentioned_in_brain` event on that contact\'s timeline, and shows on the contact\'s page. Passing an id twice is deduped.'
+  ),
+  as_of: z.string().min(1).optional().describe(
+    'Date the content refers to, "YYYY-MM-DD" (BRT). Pass it for facts and decisions tied to a moment (a proposal received, a number measured, a status on a given day). Omitted = the save date.'
+  ),
+  validity: z.enum(['proposed', 'confirmed']).optional().describe(
+    "Epistemic status of a fact/decision: 'proposed' (offered, planned, awaiting an answer — NOT agreed yet) or 'confirmed' (agreed/verified). Omit when it does not apply (concepts, principles). Do NOT write \"agreed\" in the text of something that is only proposed — set 'proposed' and update_note to 'confirmed' when it closes."
+  ),
+  supersedes: z.string().min(1).optional().describe(
+    'Id of an existing note that this one REPLACES (the old fact stopped being true). The old note is kept but marked validity=superseded with a pointer to this one, and recall ranks it last.'
   ),
   dedupe_key: z.string().min(1).max(120).optional().describe(
     'Idempotency key for BATCH IMPORTS and re-runs (spec 71). If a live note already carries this key, save_note returns that note ({deduped: true, id}) and saves NOTHING — a hard gate, unlike possible_duplicates which is informational. Use ONLY when the caller controls a stable identity for the item (source id of the import, hash of the source content). NEVER invent a key for a conversational note. Stored as the reserved tag `dedupe:<key>` (normalized lowercase).'
@@ -76,6 +86,8 @@ HYGIENE FIELDS IN THE RESPONSE (spec 71 — read them, they are not decoration):
 - possible_duplicates: notes whose meaning (vector score >= 0.80) or title almost matches what you just saved. The save ALREADY happened (soft gate). If non-empty: show them to the user and either update_note the existing note OR keep both if they are genuinely distinct theses — NEVER merge without confirming. score is cosine similarity (not calibrated); reason 'title' entries have score null.
 - link_suggestions: notes scoring 0.60-0.79 — candidates for a link() edge. Each comes with its tldr so you can judge and write a MECHANISM-based why without an extra get_note. Create the edges that have a real shared mechanism; skip the rest.
 
+VALIDITY (facts age): for a fact or decision tied to a moment, pass as_of and, when it applies, validity ('proposed' vs 'confirmed'). When the new note replaces an older one that stopped being true, pass supersedes with the old id instead of leaving two contradicting notes.
+
 INDEXING LATENCY: Cloudflare Vectorize is eventually consistent. After save_note returns successfully, the newly-saved note is immediately queryable via its id (get_note, expand) because D1 is strongly consistent, but the VECTOR may take up to ~1-2 minutes to become queryable via recall. If the user asks you to recall a concept right after saving it and recall returns empty or misses the fresh note, that is NOT a bug — explain the delay to the user and suggest trying again in a minute, or use get_note/expand on the id you just received if you need to reference the content immediately.`;
 
 interface SaveNoteInput {
@@ -90,6 +102,9 @@ interface SaveNoteInput {
   private?: boolean;
   mentions?: string[];
   dedupe_key?: string;
+  as_of?: string;
+  validity?: 'proposed' | 'confirmed';
+  supersedes?: string;
 }
 
 interface DuplicateCandidate {
@@ -127,6 +142,24 @@ export function registerSaveNote(server: any, env: Env, auth: AuthContext): void
 
       const now = Date.now();
       const id = newId();
+
+      // Validade de fato (migration 0031): valida ANTES de qualquer escrita.
+      let asOf: number | null = null;
+      if (input.as_of !== undefined) {
+        asOf = parseAsOf(input.as_of);
+        if (asOf === null) return toolError(asOfError(input.as_of));
+      }
+      let supersededTitle: string | null = null;
+      if (input.supersedes) {
+        const old = await getNoteById(env, input.supersedes, false, canSeePrivate(auth));
+        if (!old || old.kind === 'task') {
+          return toolError(
+            `Note '${input.supersedes}' (supersedes) not found in the vault, or it is a task. ` +
+            `Call recall() to find the note being replaced. The note was NOT saved.`
+          );
+        }
+        supersededTitle = old.title;
+      }
 
       // Gate HARD de idempotência (spec 71): identidade declarada PELO caller
       // (import/re-run). Checado ANTES do embed — o hit não gasta Workers AI
@@ -265,6 +298,8 @@ export function registerSaveNote(server: any, env: Env, auth: AuthContext): void
         // Selo de privacidade (spec 31): qualquer caller com a tool registrada pode
         // CRIAR privada — marcar é barato e fail-safe (one-way).
         private: input.private ? 1 : 0,
+        as_of: asOf,
+        validity: input.validity ?? null,
         created_at: now,
         updated_at: now,
       }, writeActor(auth));
@@ -272,6 +307,13 @@ export function registerSaveNote(server: any, env: Env, auth: AuthContext): void
       // que o gate hard consulta no próximo save com a mesma chave.
       const allTags = [...(input.tags ?? []), ...(dedupeTag ? [dedupeTag] : [])];
       if (allTags.length > 0) await insertTags(env, id, allTags);
+
+      // A nota antiga continua no vault, marcada como superada e apontando pra esta.
+      if (input.supersedes) {
+        await updateNote(env, input.supersedes, {
+          validity: 'superseded', superseded_by: id, updated_at: now,
+        }, undefined, writeActor(auth));
+      }
 
       let edgesCreated = 0;
       if (input.edges) {
@@ -330,6 +372,7 @@ export function registerSaveNote(server: any, env: Env, auth: AuthContext): void
         saved: { title: input.title, domains: input.domains },
         edges_created: edgesCreated,
         mentions_created: mentionsCreated,
+        ...(input.supersedes ? { superseded: { id: input.supersedes, title: supersededTitle } } : {}),
         // Gate soft de higiene (spec 71): sempre presentes, mesmo vazios — o
         // caller deve LER (dup => comparar antes de seguir; sugestão => avaliar link()).
         possible_duplicates: possibleDuplicates,

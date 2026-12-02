@@ -3,6 +3,7 @@ import type { Env, AuthContext } from '../../env.js';
 import { safeToolHandler, toolError, toolSuccess, noteUrl, canSeePrivate } from '../helpers.js';
 import { getEdgesFrom, getEdgesTo, getNoteById, getTagsByNote, listTasksFromOrigin } from '../../db/queries.js';
 import { mentionsForOutput } from '../mentions.js';
+import { validityForOutput } from '../validity.js';
 import { hasScope, SCOPE_CONTACTS_NONE } from '../../auth/api-keys.js';
 
 const inputSchema = { id: z.string().min(1) };
@@ -56,6 +57,7 @@ export function registerGetNote(server: any, env: Env, auth?: AuthContext): void
         tldr: n.tldr,
         domains: JSON.parse(n.domains),
         kind: n.kind,
+        ...validityForOutput(n),
         created_at: n.created_at,
         updated_at: n.updated_at,
         tags,

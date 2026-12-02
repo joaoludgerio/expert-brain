@@ -150,7 +150,7 @@ describe('buildHygieneDigest (spec 73)', () => {
   });
 
   it('nunca excede HYGIENE_MAX_CHARS (mensagem própria, teto Telegram com folga)', async () => {
-    expect(HYGIENE_MAX_CHARS).toBe(1200);
+    expect(HYGIENE_MAX_CHARS).toBe(2400);
     for (let i = 0; i < 60; i++) {
       await seedNote(
         `bulk-${i}`,
@@ -166,5 +166,29 @@ describe('buildHygieneDigest (spec 73)', () => {
     const text = await buildHygieneDigest(E, MONDAY);
     expect(text.length).toBeGreaterThan(0);
     expect(text.length).toBeLessThan(200);
+  });
+
+  it('lista tasks em andamento paradas há 14+ dias e propostas sem confirmação, antes do resto', async () => {
+    const old = MONDAY - 20 * DAY;
+    await E.DB.prepare(
+      `INSERT INTO notes (id,title,body,tldr,domains,kind,status,created_at,updated_at,deleted_at)
+       VALUES ('tk-parada','Deck esquecido','c','t','["operations"]','task','in_progress',?,?,NULL),
+              ('tk-viva','Deck em curso','c','t','["operations"]','task','in_progress',?,?,NULL)`
+    ).bind(old, old, old, MONDAY - DAY).run();
+    await E.DB.prepare(
+      `INSERT INTO notes (id,title,body,tldr,domains,kind,validity,as_of,created_at,updated_at,deleted_at)
+       VALUES ('p-velha','Proposta antiga da marca','c','t','["sales"]','fact','proposed',?,?,?,NULL),
+              ('p-nova','Proposta recente','c','t','["sales"]','fact','proposed',NULL,?,?,NULL),
+              ('p-ok','Proposta fechada','c','t','["sales"]','fact','confirmed',?,?,?,NULL)`
+    ).bind(old, old, old, MONDAY - DAY, MONDAY - DAY, old, old, old).run();
+
+    const text = await buildHygieneDigest(E, MONDAY);
+    expect(text).toContain('Tasks em andamento paradas há 14+ dias (1):\n- Deck esquecido');
+    expect(text).not.toContain('Deck em curso');
+    expect(text).toContain('Propostas sem confirmação há 14+ dias (1):\n- Proposta antiga da marca');
+    // A contagem (1) acima já exclui a proposta recente e a confirmada; a recente
+    // ainda aparece em "Órfãs novas", que é outra seção.
+    expect(text).not.toContain('Proposta fechada');
+    expect(text.indexOf('Tasks em andamento')).toBeLessThan(text.indexOf('Notas novas por conta'));
   });
 });

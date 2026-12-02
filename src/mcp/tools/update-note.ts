@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import type { Env, AuthContext } from '../../env.js';
 import { safeToolHandler, toolError, toolSuccess, writeActor, noteUrl, canSeePrivate } from '../helpers.js';
-import { KNOWLEDGE_KINDS, type NoteKind, getNoteById, getNotesByIds, updateNote, replaceTags } from '../../db/queries.js';
+import { KNOWLEDGE_KINDS, NOTE_VALIDITIES, type NoteKind, type NoteValidity, getNoteById, getNotesByIds, updateNote, replaceTags } from '../../db/queries.js';
 import { validateDomains, coalesceTldr } from '../../db/validation.js';
 import { diffNoteFields, reembedNoteIfNeeded } from '../../db/note-write.js';
 import { DEDUP_MIN_SCORE } from '../../web/similarity.js';
 import { applyMentions } from '../mentions.js';
+import { parseAsOf, asOfError } from '../validity.js';
 
 const inputSchema = {
   id: z.string().min(1),
@@ -28,6 +29,15 @@ const inputSchema = {
   mentions: z.array(z.string().min(1)).optional().describe(
     'CONTACT entity ids to ADD as mentions (people/companies from the Contacts vault). Get the id FIRST via get_contact_by_phone / search_contacts — never a free-text name. Additive: this does NOT remove mentions absent from the array (use mentions_remove for that). A newly-added mention fires a `mentioned_in_brain` event on that contact\'s timeline.'
   ),
+  as_of: z.string().min(1).optional().describe(
+    'Date the content refers to, "YYYY-MM-DD" (BRT).'
+  ),
+  validity: z.enum(NOTE_VALIDITIES).optional().describe(
+    "'proposed' (not agreed yet) | 'confirmed' (agreed/verified) | 'superseded' (stopped being true). Setting proposed/confirmed clears a previous superseded_by."
+  ),
+  superseded_by: z.string().min(1).optional().describe(
+    'Id of the note that REPLACES this one. Sets validity=superseded automatically; recall then ranks this note last and points to the replacement.'
+  ),
   mentions_remove: z.array(z.string().min(1)).optional().describe(
     'CONTACT entity ids to REMOVE from this note\'s mentions. Removing a mention does NOT delete the timeline event already fired on the contact (the timeline is history).'
   ),
@@ -35,7 +45,9 @@ const inputSchema = {
 
 const DESCRIPTION = `Edits fields of an existing note. At least one field besides id must be provided.
 
-Editable fields: title, body, tldr, domains, kind, tags.
+Editable fields: title, body, tldr, domains, kind, tags, as_of, validity, superseded_by.
+
+VALIDITY (facts age): when a proposal closes, set validity 'confirmed'; when a fact stopped being true, set superseded_by with the id of the note that replaces it (or validity 'superseded' when nothing replaces it). Prefer this over leaving an outdated note that reads as current. No reembed.
 NOT editable here: id, created_at, edges. To change edges, use link (add) or delete_link (remove); to edit a why, delete_link then link again.
 
 FLOW: call recall() or get_note() first to confirm the id. Do not call update_note with an invented id.
@@ -81,6 +93,9 @@ interface UpdateNoteInput {
   private?: boolean;
   mentions?: string[];
   mentions_remove?: string[];
+  as_of?: string;
+  validity?: NoteValidity;
+  superseded_by?: string;
 }
 
 export function registerUpdateNote(server: any, env: Env, auth: AuthContext): void {
@@ -121,12 +136,14 @@ export function registerUpdateNote(server: any, env: Env, auth: AuthContext): vo
       }
       const setsPrivate = input.private === true;
       const touchesMentions = (input.mentions?.length ?? 0) > 0 || (input.mentions_remove?.length ?? 0) > 0;
+      const touchesValidity = input.as_of !== undefined || input.validity !== undefined
+        || input.superseded_by !== undefined;
       const touchesD1Columns = title !== undefined || body !== undefined || tldr !== undefined
-        || domains !== undefined || kind !== undefined || setsPrivate;
+        || domains !== undefined || kind !== undefined || setsPrivate || touchesValidity;
       if (!touchesD1Columns && tags === undefined && !touchesMentions) {
         return toolError(
           `update_note requires at least one field besides id to be provided. ` +
-          `Editable fields: title, body, tldr, domains, kind, tags, private (true only), mentions, mentions_remove.`
+          `Editable fields: title, body, tldr, domains, kind, tags, private (true only), mentions, mentions_remove, as_of, validity, superseded_by.`
         );
       }
 
@@ -149,6 +166,33 @@ export function registerUpdateNote(server: any, env: Env, auth: AuthContext): vo
         );
       }
 
+      // Validade de fato (migration 0031): valida ANTES de qualquer escrita.
+      let asOf: number | undefined;
+      if (input.as_of !== undefined) {
+        const parsed = parseAsOf(input.as_of);
+        if (parsed === null) return toolError(asOfError(input.as_of));
+        asOf = parsed;
+      }
+      if (input.superseded_by !== undefined) {
+        if (input.superseded_by === id) {
+          return toolError(`A note cannot be superseded by itself. Pass the id of the note that replaces '${id}'.`);
+        }
+        if (input.validity !== undefined && input.validity !== 'superseded') {
+          return toolError(`superseded_by implies validity 'superseded' — do not pass validity '${input.validity}' together with it.`);
+        }
+        const replacement = await getNoteById(env, input.superseded_by, false, canSeePrivate(auth));
+        if (!replacement || replacement.kind === 'task') {
+          return toolError(
+            `Note '${input.superseded_by}' (superseded_by) not found in the vault, or it is a task. Call recall() to find the replacing note.`
+          );
+        }
+      }
+      // superseded_by marca superada; proposed/confirmed desfaz uma substituição antiga.
+      const validity: NoteValidity | undefined = input.superseded_by !== undefined ? 'superseded' : input.validity;
+      const supersededBy: string | null | undefined = input.superseded_by !== undefined
+        ? input.superseded_by
+        : (input.validity === 'proposed' || input.validity === 'confirmed') ? null : undefined;
+
       if (domains !== undefined) {
         const err = validateDomains(domains, {
           allowNewDomain: input.allow_new_domain ?? false,
@@ -165,6 +209,9 @@ export function registerUpdateNote(server: any, env: Env, auth: AuthContext): vo
       const now = Date.now();
       const fieldsChanged: string[] = [...colFieldsChanged];
       if (setsPrivate) fieldsChanged.push('private');
+      if (asOf !== undefined) fieldsChanged.push('as_of');
+      if (validity !== undefined) fieldsChanged.push('validity');
+      if (input.superseded_by !== undefined) fieldsChanged.push('superseded_by');
 
       if (touchesD1Columns) {
         await updateNote(env, id, {
@@ -173,6 +220,9 @@ export function registerUpdateNote(server: any, env: Env, auth: AuthContext): vo
           kind,
           // Marcar privada (spec 31): 1 só. `private: false` já foi barrado acima.
           private: setsPrivate ? 1 : undefined,
+          as_of: asOf,
+          validity,
+          superseded_by: supersededBy,
           updated_at: now,
         }, undefined, actor);
       }

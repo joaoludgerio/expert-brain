@@ -630,6 +630,23 @@ const MIGRATION_0030_STMTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_task_deps_depends_on ON task_deps(depends_on_id)`,
 ];
 
+// 0031 — validade de fato (fork do João, 12/2026). O vault acumulava fatos sem
+// prazo: "proposto" e "confirmado" eram indistinguíveis e nada dizia que um fato
+// tinha sido superado. Três colunas aditivas e anuláveis em `notes` (ALTER ADD
+// COLUMN, pulado pelo filterAlreadyAppliedAlters se já existir):
+//  - as_of: data a que o fato se refere (epoch ms); NULL = desconhecida (as
+//    leituras caem no created_at).
+//  - validity: 'proposed' | 'confirmed' | 'superseded'; NULL = não declarada.
+//  - superseded_by: id da nota que substituiu esta (sem FK de propósito: a edges
+//    tem CHECK fechado em relation_type e recriar a tabela não compensa; id órfão
+//    após delete da substituta é só um ponteiro morto, tratado na leitura).
+const MIGRATION_0031_STMTS: string[] = [
+  `ALTER TABLE notes ADD COLUMN as_of INTEGER`,
+  `ALTER TABLE notes ADD COLUMN validity TEXT`,
+  `ALTER TABLE notes ADD COLUMN superseded_by TEXT`,
+  `CREATE INDEX IF NOT EXISTS idx_notes_validity ON notes(validity) WHERE validity IS NOT NULL`,
+];
+
 export const MIGRATIONS: Array<{ id: string; stmts: string[] }> = [
   { id: '0001_init', stmts: MIGRATION_0001_STMTS },
   { id: '0002_domains_json_valid', stmts: MIGRATION_0002_STMTS },
@@ -661,6 +678,7 @@ export const MIGRATIONS: Array<{ id: string; stmts: string[] }> = [
   { id: '0028_insights_indexes', stmts: MIGRATION_0028_STMTS },
   { id: '0029_task_subtasks', stmts: MIGRATION_0029_STMTS },
   { id: '0030_task_deps', stmts: MIGRATION_0030_STMTS },
+  { id: '0031_fact_validity', stmts: MIGRATION_0031_STMTS },
 ];
 
 // SQLite não tem ADD COLUMN IF NOT EXISTS. Se uma versão antiga do executor

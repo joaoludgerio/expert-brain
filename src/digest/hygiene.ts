@@ -10,9 +10,10 @@ import { DEDUP_MIN_SCORE, explicitPairKey } from '../web/similarity.js';
 // tasks) — notas privadas ENTRAM por design; nenhuma superfície de credencial
 // terceira é tocada.
 
-export const HYGIENE_MAX_CHARS = 1200; // mensagem própria, folga ampla sob o teto de 4096
+export const HYGIENE_MAX_CHARS = 2400; // mensagem própria, folga ampla sob o teto de 4096
 
 const WEEK_MS = 7 * 86_400_000;
+const STALE_MS = 14 * 86_400_000; // task parada / proposta sem desfecho
 const DAILY_CRON = '0 11 * * *';
 
 // Gate puro e testável: só o cron DIÁRIO, e só quando o dia UTC é segunda.
@@ -42,6 +43,39 @@ async function sumDedupeHits(env: Env, nowMs: number): Promise<number> {
 export async function buildHygieneDigest(env: Env, nowMs: number): Promise<string> {
   const since = nowMs - WEEK_MS;
   const sections: string[] = [];
+  const staleBefore = nowMs - STALE_MS;
+
+  // 0a. Tasks "em andamento" que ninguém toca há 14+ dias: ou já acabaram e
+  // faltou concluir, ou morreram e faltou cancelar. Vêm primeiro porque são a
+  // parte acionável do digest (a truncagem corta o fim, não o começo).
+  const stale = await env.DB.prepare(
+    `SELECT title FROM notes
+     WHERE kind = 'task' AND deleted_at IS NULL AND status = 'in_progress' AND updated_at < ?
+     ORDER BY updated_at ASC
+     LIMIT 100`
+  ).bind(staleBefore).all<{ title: string }>();
+  const staleRows = stale.results ?? [];
+  if (staleRows.length > 0) {
+    const shown = staleRows.slice(0, 5).map((t) => `- ${t.title}`).join('\n');
+    const more = staleRows.length > 5 ? `\n… e mais ${staleRows.length - 5}` : '';
+    sections.push(`Tasks em andamento paradas há 14+ dias (${staleRows.length}):\n${shown}${more}`);
+  }
+
+  // 0b. Propostas sem desfecho (migration 0031): nota marcada 'proposed' cuja
+  // data de referência já tem 14+ dias. Ou virou 'confirmed', ou foi superada.
+  const pending = await env.DB.prepare(
+    `SELECT title FROM notes
+     WHERE deleted_at IS NULL AND (kind IS NULL OR kind <> 'task')
+       AND validity = 'proposed' AND COALESCE(as_of, created_at) < ?
+     ORDER BY COALESCE(as_of, created_at) ASC
+     LIMIT 100`
+  ).bind(staleBefore).all<{ title: string }>();
+  const pendingRows = pending.results ?? [];
+  if (pendingRows.length > 0) {
+    const shown = pendingRows.slice(0, 5).map((n) => `- ${n.title}`).join('\n');
+    const more = pendingRows.length > 5 ? `\n… e mais ${pendingRows.length - 5}` : '';
+    sections.push(`Propostas sem confirmação há 14+ dias (${pendingRows.length}):\n${shown}${more}`);
+  }
 
   // 1. Órfãs novas — conhecimento criado na janela com ZERO edges reais em
   // qualquer direção (similar_edges não conta: é automática, não é curadoria).
@@ -137,9 +171,9 @@ export async function buildHygieneDigest(env: Env, nowMs: number): Promise<strin
   }
 
   if (sections.length === 0) {
-    return 'Higiene do grafo: semana limpa — sem órfãs novas, duplicatas suspeitas ou whys rasos.';
+    return 'Higiene do grafo: semana limpa, sem tasks paradas, propostas pendentes, órfãs novas, duplicatas suspeitas ou whys rasos.';
   }
-  let text = `Higiene do grafo — últimos 7 dias\n\n${sections.join('\n\n')}`;
+  let text = `Higiene do Brain, últimos 7 dias\n\n${sections.join('\n\n')}`;
   if (text.length > HYGIENE_MAX_CHARS) {
     text = `${text.slice(0, HYGIENE_MAX_CHARS - 1)}…`;
   }

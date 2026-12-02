@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Env, AuthContext } from '../../env.js';
 import { safeToolHandler, toolError, toolSuccess, noteUrl, canSeePrivate } from '../helpers.js';
 import { ftsSearch, getNotesByIds, NON_TASK_FILTER, PUBLIC_ONLY_FILTER, type NoteRow } from '../../db/queries.js';
+import { validityForOutput } from '../validity.js';
 import { validateDomains } from '../../db/validation.js';
 import { embed, queryVector } from '../../vector/index.js';
 
@@ -29,6 +30,8 @@ WHEN domains_filter IS SET, the cross-domain balancing is TURNED OFF (you alread
 
 SCORE (spec 71/74): each result carries \`score\` — the RAW cosine similarity from the vector index (bge-m3), NOT a calibrated probability. Reference bands: >= 0.80 near-duplicate territory (if you are about to save_note something like it, STOP and read that note first), 0.60-0.79 related (link candidate), < 0.60 weak. \`score: null\` means the note entered the results via keyword (FTS) or domain retrieval only — no vector metric available; null is honest, do not invent one.
 
+VALIDITY (facts age): every result carries \`as_of\` — the date the content refers to (YYYY-MM-DD; the save date when none was declared). Read it before treating a fact as current. \`validity\` appears only when declared: 'proposed' = offered/planned, NOT agreed; 'confirmed' = agreed/verified; 'superseded' = no longer true (ranked last; \`superseded_by\` points to the replacement — read THAT note instead).
+
 INDEXING LATENCY: Cloudflare Vectorize is eventually consistent — a note saved via save_note can take up to ~1-2 minutes to become queryable via recall. If a user asks you to find a concept they JUST saved and the recall returns empty, that is probably indexing delay, NOT a missing note. Do NOT tell the user the vault is broken. Either (a) wait and retry, (b) use get_note on the id returned by save_note if you still have it, or (c) explain the delay and ask the user to try again in a minute. FTS5 search is strongly consistent and returns results immediately, so a recall that matches by keyword often still surfaces fresh notes even when the vector side is still indexing.`;
 
 interface RecallHit {
@@ -37,6 +40,8 @@ interface RecallHit {
   // field above is still the primary (domains[0]) — kept for the balancing
   // logic and the external response shape. `allDomains` is only for filtering.
   allDomains: string[];
+  // Validade de fato (migration 0031) — viram as_of/validity/superseded_by no output.
+  created_at: number; as_of?: number | null; validity?: string | null; superseded_by?: string | null;
 }
 
 interface RecallInput { query: string; limit?: number; offset?: number; domains_filter?: string[]; }
@@ -128,6 +133,7 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
           id: r.id, title: r.title, tldr: r.tldr, kind: r.kind,
           domain: domains[0] ?? 'unknown',
           allDomains: domains,
+          created_at: r.created_at, as_of: r.as_of, validity: r.validity, superseded_by: r.superseded_by,
         });
       }
 
@@ -141,6 +147,9 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
       const merged = [...vectorOrder, ...ftsOrder, ...domainOnlyOrder];
 
       let pool: RecallHit[] = merged.map((id) => byId.get(id)!).filter(Boolean);
+      // Nota superada continua achável, mas depois de tudo que ainda vale (ordem
+      // relativa preservada nos dois grupos).
+      pool = [...pool.filter((h) => h.validity !== 'superseded'), ...pool.filter((h) => h.validity === 'superseded')];
       if (input.domains_filter?.length) {
         // Match on ANY domain in the note, not just the primary. A note with
         // domains: ["systems-thinking", "evolutionary-biology"] should pass the
@@ -182,8 +191,9 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
       // filter matching. External shape is {id, title, domain, kind, tldr, url,
       // score} (url is a clickable link to the note, like save_note returns;
       // score é o cosseno do vetor, null pra hit só de FTS/domínio — spec 74).
-      const results = picked.map(({ allDomains: _drop, ...rest }) => ({
+      const results = picked.map(({ allDomains: _drop, created_at, as_of, validity, superseded_by, ...rest }) => ({
         ...rest,
+        ...validityForOutput({ created_at, as_of, validity: validity as NoteRow['validity'], superseded_by }),
         url: noteUrl(env, rest.id),
         score: scoreById.get(rest.id) ?? null,
       }));
