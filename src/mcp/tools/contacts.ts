@@ -181,7 +181,7 @@ export function registerContactsTools(server: any, env: Env, auth: AuthContext):
   server.registerTool(
     'save_contact',
     {
-      description: `Creates or updates a contact in the Contacts vault (person, company or group). Upsert: pass an id to update a known contact; without id, a person dedupes by phone (BR 9th-digit aware) and a company/group by exact name (case-insensitive). Required: name. Optional: kind ('person'|'company'|'group', default person), phone, email, role, company, website, sector, birthday (YYYY-MM-DD), notes_text, category (${CONTACT_CATEGORIES.join('|')}), private (true marks the contact private — ONE-WAY, can only be unmarked in the logged-in console). Returns { id, action: 'created'|'updated' }. Run search_contacts/get_contact_by_phone first to avoid duplicates.`,
+      description: `Creates or updates a contact in the Contacts vault (person, company or group). Upsert: pass an id to update a known contact; without id, a person dedupes by phone (BR 9th-digit aware) and then by exact name (case-insensitive) when either side has no phone (same name with two different phones = two people); a company/group dedupes by exact name. Required: name. Optional: kind ('person'|'company'|'group', default person), phone, email, role, company, website, sector, birthday (YYYY-MM-DD), notes_text, category (${CONTACT_CATEGORIES.join('|')}), private (true marks the contact private — ONE-WAY, can only be unmarked in the logged-in console). Returns { id, action: 'created'|'updated' }. Run search_contacts/get_contact_by_phone first to avoid duplicates.`,
       inputSchema: {
         name: z.string().min(1).describe('Display name (required).'),
         kind: z.enum(SAVE_CONTACT_KINDS).optional().describe("Default 'person'."),

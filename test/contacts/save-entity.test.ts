@@ -59,6 +59,28 @@ describe('handleSaveEntity — idempotência', () => {
     expect(r2.id).toBe(r1.id);
   });
 
+  it('person sem telefone deduplica por nome exato (case-insensitive)', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Dedupe Nome Um', role: 'CMO' })).json();
+    expect(r1.action).toBe('created');
+    const r2: any = await (await post('/save_person', { name: 'dedupe nome um', company: 'Acme' })).json();
+    expect(r2.action).toBe('updated');
+    expect(r2.id).toBe(r1.id);
+  });
+
+  it('person com telefone novo casa por nome com o contato que ainda não tem telefone', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Dedupe Nome Dois' })).json();
+    const r2: any = await (await post('/save_person', { name: 'Dedupe Nome Dois', phone: nextPhone() })).json();
+    expect(r2.action).toBe('updated');
+    expect(r2.id).toBe(r1.id);
+  });
+
+  it('mesmo nome com telefones diferentes são homônimos: não funde', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Dedupe Nome Tres', phone: nextPhone() })).json();
+    const r2: any = await (await post('/save_person', { name: 'Dedupe Nome Tres', phone: nextPhone() })).json();
+    expect(r2.action).toBe('created');
+    expect(r2.id).not.toBe(r1.id);
+  });
+
   it('company idempotente por nome (case-insensitive)', async () => {
     const name = `ACME ${Date.now()}`;
     const r1: any = await (await post('/save_company', { name })).json();

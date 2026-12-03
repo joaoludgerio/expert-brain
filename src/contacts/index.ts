@@ -277,6 +277,15 @@ async function handleSaveEntity(req: Request, env: Env, forcedKind?: string): Pr
       "SELECT id FROM entities WHERE kind = ? AND LOWER(name) = LOWER(?)"
     ).bind(kind, body.name).first<{ id: string }>();
   }
+  // pessoa sem match por telefone: cai no nome exato (case-insensitive), como o
+  // worker antigo fazia — import sem telefone (LinkedIn) não pode duplicar. Só casa
+  // quando um dos lados não tem telefone: dois números diferentes = homônimos.
+  if (!existing && !body.id && kind === "person") {
+    existing = await env.DB.prepare(
+      `SELECT id FROM entities WHERE kind = 'person' AND LOWER(name) = LOWER(?)
+          AND (phone IS NULL OR ? IS NULL) ORDER BY created_at LIMIT 1`
+    ).bind(body.name.trim(), phone).first<{ id: string }>();
+  }
 
   const id = existing?.id || body.id || uuid();
   let action: "created" | "updated";
