@@ -86,8 +86,10 @@ export const EVENT_KIND_LABELS: Record<string, string> = {
 export const MANUAL_EVENT_KINDS = ["met", "talked", "meeting", "email", "message", "note"] as const;
 
 // Kinds que atualizam entities.last_contacted ao serem registrados (spec 19 §1 +
-// spec 57 §1: 'meeting' entra no mesmo conjunto de met/talked/note).
-export const LAST_CONTACTED_EVENT_KINDS = ["met", "talked", "note", "meeting"] as const;
+// spec 57 §1: 'meeting' entra no mesmo conjunto de met/talked/note). Rodada 5:
+// 'email' entra por decisão do dono, porque a triagem e o script de e-mails
+// enviados registram cada troca de e-mail de propósito. 'message' segue de fora.
+export const LAST_CONTACTED_EVENT_KINDS = ["met", "talked", "note", "meeting", "email"] as const;
 
 // Sets pra validação O(1) nos handlers.
 export const CONN_TYPES_SET = new Set<string>(CONN_TYPES);

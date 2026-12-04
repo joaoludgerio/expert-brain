@@ -67,6 +67,41 @@ describe('handleSaveEntity — idempotência', () => {
     expect(r2.id).toBe(r1.id);
   });
 
+  it('person deduplica por e-mail mesmo com nomes diferentes', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Mail Um Original', email: 'mail.um@exemplo.com' })).json();
+    const r2: any = await (await post('/save_person', { name: 'Outro Nome Total', email: 'mail.um@exemplo.com' })).json();
+    expect(r2.action).toBe('updated');
+    expect(r2.id).toBe(r1.id);
+  });
+
+  it('dedupe por e-mail ignora maiúsculas', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Mail Dois Original', email: 'Mail.Dois@Exemplo.com' })).json();
+    const r2: any = await (await post('/save_person', { name: 'Mail Dois Outro', email: 'mail.dois@exemplo.com' })).json();
+    expect(r2.id).toBe(r1.id);
+  });
+
+  it('caixa genérica (info@) não deduplica por e-mail', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Generica Um', email: 'info@empresa-exemplo.com' })).json();
+    const r2: any = await (await post('/save_person', { name: 'Generica Dois', email: 'info@empresa-exemplo.com' })).json();
+    expect(r2.action).toBe('created');
+    expect(r2.id).not.toBe(r1.id);
+  });
+
+  it('e-mail que só vive em entity_channels também casa', async () => {
+    const r1: any = await (await post('/save_person', { name: 'Canal Um Original', emails: ['canal.um@exemplo.com'] })).json();
+    await env.DB.prepare('UPDATE entities SET email = NULL WHERE id = ?').bind(r1.id).run();
+    const r2: any = await (await post('/save_person', { name: 'Canal Um Outro', email: 'canal.um@exemplo.com' })).json();
+    expect(r2.action).toBe('updated');
+    expect(r2.id).toBe(r1.id);
+  });
+
+  it('empresa com o mesmo e-mail de uma pessoa não casa com a pessoa', async () => {
+    const p: any = await (await post('/save_person', { name: 'Pessoa Mail Tres', email: 'tres@exemplo.com' })).json();
+    const c: any = await (await post('/save_company', { name: 'Empresa Mail Tres', email: 'tres@exemplo.com' })).json();
+    expect(c.action).toBe('created');
+    expect(c.id).not.toBe(p.id);
+  });
+
   it('person com telefone novo casa por nome com o contato que ainda não tem telefone', async () => {
     const r1: any = await (await post('/save_person', { name: 'Dedupe Nome Dois' })).json();
     const r2: any = await (await post('/save_person', { name: 'Dedupe Nome Dois', phone: nextPhone() })).json();

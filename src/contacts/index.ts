@@ -89,6 +89,13 @@ const err = (status: number, message: string, extra?: unknown) =>
 
 const uuid = () => crypto.randomUUID();
 
+// Caixas genéricas não deduplicam pessoa por e-mail (várias pessoas escrevem delas).
+const GENERIC_MAILBOXES = new Set([
+  "info", "contact", "contato", "hello", "hi", "marketing", "partnerships", "partners", "sales",
+  "support", "suporte", "press", "imprensa", "team", "admin", "office", "business", "media", "pr",
+  "comercial", "atendimento", "financeiro", "billing", "invoices", "accounts", "hr", "jobs", "careers",
+]);
+
 // Parse de inteiro com clamp — evita NaN → 500 no bind do D1 quando o cliente
 // manda ?limit=abc. Retorna o default se não parsear; clampa em [min, max].
 function parseIntSafe(v: string | null, def: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
@@ -276,6 +283,23 @@ async function handleSaveEntity(req: Request, env: Env, forcedKind?: string): Pr
     existing = await env.DB.prepare(
       "SELECT id FROM entities WHERE kind = ? AND LOWER(name) = LOWER(?)"
     ).bind(kind, body.name).first<{ id: string }>();
+  }
+  // Pessoa sem match por telefone: tenta o e-mail antes do nome. Caixa genérica
+  // (info@, contact@...) não deduplica, porque várias pessoas escrevem dela.
+  if (!existing && !body.id && kind === "person") {
+    const mail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (mail.includes("@") && !GENERIC_MAILBOXES.has(mail.split("@")[0])) {
+      existing = await env.DB.prepare(
+        "SELECT id FROM entities WHERE kind = 'person' AND LOWER(email) = ? ORDER BY created_at LIMIT 1"
+      ).bind(mail).first<{ id: string }>();
+      if (!existing) {
+        // espelha o fallback do telefone: e-mail que só vive em entity_channels também resolve
+        existing = await env.DB.prepare(
+          `SELECT e.id FROM entity_channels ch JOIN entities e ON e.id = ch.entity_id
+            WHERE ch.kind = 'email' AND LOWER(ch.value) = ? AND e.kind = 'person' LIMIT 1`
+        ).bind(mail).first<{ id: string }>();
+      }
+    }
   }
   // pessoa sem match por telefone: cai no nome exato (case-insensitive), como o
   // worker antigo fazia — import sem telefone (LinkedIn) não pode duplicar. Só casa

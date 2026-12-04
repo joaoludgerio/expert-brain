@@ -181,7 +181,7 @@ export function registerContactsTools(server: any, env: Env, auth: AuthContext):
   server.registerTool(
     'save_contact',
     {
-      description: `Creates or updates a contact in the Contacts vault (person, company or group). Upsert: pass an id to update a known contact; without id, a person dedupes by phone (BR 9th-digit aware) and then by exact name (case-insensitive) when either side has no phone (same name with two different phones = two people); a company/group dedupes by exact name. Required: name. Optional: kind ('person'|'company'|'group', default person), phone, email, role, company, website, sector, birthday (YYYY-MM-DD), notes_text, category (${CONTACT_CATEGORIES.join('|')}), private (true marks the contact private — ONE-WAY, can only be unmarked in the logged-in console). Returns { id, action: 'created'|'updated' }. Run search_contacts/get_contact_by_phone first to avoid duplicates.`,
+      description: `Creates or updates a contact in the Contacts vault (person, company or group). Upsert: pass an id to update a known contact; without id, a person dedupes by phone (BR 9th-digit aware), then by email (case-insensitive; generic mailboxes such as info@ are skipped) and then by exact name (case-insensitive) when either side has no phone (same name with two different phones = two people); a company/group dedupes by exact name. Required: name. Optional: kind ('person'|'company'|'group', default person), phone, email, role, company, website, sector, birthday (YYYY-MM-DD), notes_text, category (${CONTACT_CATEGORIES.join('|')}), private (true marks the contact private — ONE-WAY, can only be unmarked in the logged-in console). Returns { id, action: 'created'|'updated' }. Run search_contacts/get_contact_by_phone first to avoid duplicates.`,
       inputSchema: {
         name: z.string().min(1).describe('Display name (required).'),
         kind: z.enum(SAVE_CONTACT_KINDS).optional().describe("Default 'person'."),
@@ -231,7 +231,7 @@ export function registerContactsTools(server: any, env: Env, auth: AuthContext):
   server.registerTool(
     'log_contact_event',
     {
-      description: `Logs an interaction/event on a contact's timeline (and bumps last_contacted for met/talked/note/meeting). entity_id is the contact id. kind is one of: ${EVENT_KINDS.join('|')} — the common manual ones are met, talked, meeting, email, message, note. Optional: context (free text — what happened), ts (ISO 8601; defaults to now), private (true = private event). Use this after a call/meeting/message to keep the relationship history.`,
+      description: `Logs an interaction/event on a contact's timeline (and bumps last_contacted for met/talked/note/meeting/email). entity_id is the contact id. kind is one of: ${EVENT_KINDS.join('|')} — the common manual ones are met, talked, meeting, email, message, note. Optional: context (free text — what happened), ts (ISO 8601; defaults to now), private (true = private event). Use this after a call/meeting/message to keep the relationship history.`,
       inputSchema: {
         entity_id: z.string().min(1).describe('Contact id (from list/search/get).'),
         kind: z.enum(EVENT_KINDS).describe('Event kind.'),

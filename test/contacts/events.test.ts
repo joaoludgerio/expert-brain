@@ -128,13 +128,18 @@ describe('log_event / recordEvent — kinds novos (spec 57, critério 2)', () =>
     expect((await readEntity(id)).last_contacted).toBeTruthy();
   });
 
-  it('email e message NÃO atualizam last_contacted (mesma regra de saw_post)', async () => {
-    for (const kind of ['email', 'message']) {
-      const id = await seedEntity({ name: `No LC ${kind}` });
-      const res = await restEvent({ entity_id: id, kind, context: `sem lc ${kind}` });
-      expect(res.status).toBe(200);
-      expect((await readEntity(id)).last_contacted).toBeNull();
-    }
+  it('email atualiza last_contacted (rodada 5: o e-mail é registrado de propósito)', async () => {
+    const id = await seedEntity({ name: 'LC email' });
+    const res = await restEvent({ entity_id: id, kind: 'email', context: 'lc email' });
+    expect(res.status).toBe(200);
+    expect((await readEntity(id)).last_contacted).toBeTruthy();
+  });
+
+  it('message NÃO atualiza last_contacted (mesma regra de saw_post)', async () => {
+    const id = await seedEntity({ name: 'No LC message' });
+    const res = await restEvent({ entity_id: id, kind: 'message', context: 'sem lc message' });
+    expect(res.status).toBe(200);
+    expect((await readEntity(id)).last_contacted).toBeNull();
   });
 });
 
