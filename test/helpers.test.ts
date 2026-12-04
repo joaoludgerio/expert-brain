@@ -9,7 +9,7 @@ describe('helpers', () => {
 
   it('toolSuccess stringifies objects', () => {
     const r = toolSuccess({ a: 1 });
-    expect(r.content[0].text).toContain('"a": 1');
+    expect(r.content[0].text).toContain('"a":1');
   });
 
   it('safeToolHandler catches D1 error', async () => {

@@ -33,7 +33,7 @@ export function toolError(message: string): ToolResult {
 }
 
 export function toolSuccess(data: unknown): ToolResult {
-  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  const text = typeof data === 'string' ? data : JSON.stringify(data);
   return { content: [{ type: 'text', text }] };
 }
 
