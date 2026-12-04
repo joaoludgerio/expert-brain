@@ -425,7 +425,7 @@ export async function getEdgesTo(env: Env, id: string, includePrivate = false): 
   return r.results ?? [];
 }
 
-function sanitizeFtsQuery(raw: string, prefix = false): string | null {
+function sanitizeFtsQuery(raw: string, prefix = false, joiner: ' OR ' | ' AND ' = ' OR '): string | null {
   // FTS5: AND/OR/NOT/NEAR são operadores (case-insensitive). Tokens já vêm só
   // com letras/números; em modo prefixo uso `token*` (bareword + estrela), mas
   // guardo os operadores entre aspas pra não virarem sintaxe. Sem prefixo,
@@ -438,7 +438,7 @@ function sanitizeFtsQuery(raw: string, prefix = false): string | null {
       if (!prefix) return `"${t}"`;
       return /^(and|or|not|near)$/i.test(t) ? `"${t}"` : `${t}*`;
     });
-  return tokens.length === 0 ? null : tokens.join(' OR ');
+  return tokens.length === 0 ? null : tokens.join(joiner);
 }
 
 // Hidrata VÁRIAS notas de CONHECIMENTO por id (chunked p/ não estourar o cap de ~100
@@ -490,6 +490,25 @@ export async function ftsSearch(
      LIMIT ?`
   ).bind(safe, limit).all<Pick<NoteRow,'id'|'title'|'tldr'|'domains'|'kind'>>();
   return r.results ?? [];
+}
+
+// Existe alguma nota de conhecimento com TODAS as palavras da consulta?
+// Usada pelo recall pra distinguir "achou" de "veio resultado" (o ftsSearch junta os termos com OR).
+// Mesmo filtro de privacidade do ftsSearch: sem escopo, nota privada não conta
+// (senão o aviso vazaria a existência dela).
+export async function ftsHasAllTerms(env: Env, query: string, includePrivate = false): Promise<boolean> {
+  const safe = sanitizeFtsQuery(query, false, ' AND ');
+  if (!safe) return false;
+  const priv = includePrivate ? '' : ` AND n.${PUBLIC_ONLY_FILTER}`;
+  const r = await env.DB.prepare(
+    `SELECT 1 AS hit
+     FROM notes_fts f
+     JOIN notes n ON n.rowid = f.rowid
+     WHERE notes_fts MATCH ? AND n.deleted_at IS NULL
+       AND (n.kind IS NULL OR n.kind <> 'task')${priv}
+     LIMIT 1`
+  ).bind(safe).first();
+  return r !== null;
 }
 
 // ─────────────────── RESURFACING DIGEST (spec 50-console-v2/64) ───────────────────

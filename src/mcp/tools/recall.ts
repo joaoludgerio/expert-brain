@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Env, AuthContext } from '../../env.js';
 import { safeToolHandler, toolError, toolSuccess, noteUrl, canSeePrivate } from '../helpers.js';
-import { ftsSearch, getNotesByIds, NON_TASK_FILTER, PUBLIC_ONLY_FILTER, type NoteRow } from '../../db/queries.js';
+import { ftsSearch, ftsHasAllTerms, getNotesByIds, NON_TASK_FILTER, PUBLIC_ONLY_FILTER, type NoteRow } from '../../db/queries.js';
 import { validityForOutput } from '../validity.js';
 import { validateDomains } from '../../db/validation.js';
 import { embed, queryVector } from '../../vector/index.js';
@@ -30,6 +30,8 @@ WHEN domains_filter IS SET, the cross-domain balancing is TURNED OFF (you alread
 
 SCORE (spec 71/74): each result carries \`score\` — the RAW cosine similarity from the vector index (bge-m3), NOT a calibrated probability. Reference bands: >= 0.80 near-duplicate territory (if you are about to save_note something like it, STOP and read that note first), 0.60-0.79 related (link candidate), < 0.60 weak. \`score: null\` means the note entered the results via keyword (FTS) or domain retrieval only — no vector metric available; null is honest, do not invent one.
 
+WEAK MATCH: when no result reaches 0.60 similarity AND no note contains every word of the query, the response carries \`weak_match: true\` and a \`warning\` before \`results\`. The results are then only loosely related: do not treat them as the answer. For a person or company go to search_contacts; for ongoing work go to list_tasks with query. Never emitted when domains_filter is set.
+
 VALIDITY (facts age): every result carries \`as_of\` — the date the content refers to (YYYY-MM-DD; the save date when none was declared). Read it before treating a fact as current. \`validity\` appears only when declared: 'proposed' = offered/planned, NOT agreed; 'confirmed' = agreed/verified; 'superseded' = no longer true (ranked last; \`superseded_by\` points to the replacement — read THAT note instead).
 
 INDEXING LATENCY: Cloudflare Vectorize is eventually consistent — a note saved via save_note can take up to ~1-2 minutes to become queryable via recall. If a user asks you to find a concept they JUST saved and the recall returns empty, that is probably indexing delay, NOT a missing note. Do NOT tell the user the vault is broken. Either (a) wait and retry, (b) use get_note on the id returned by save_note if you still have it, or (c) explain the delay and ask the user to try again in a minute. FTS5 search is strongly consistent and returns results immediately, so a recall that matches by keyword often still surfaces fresh notes even when the vector side is still indexing.`;
@@ -47,6 +49,9 @@ interface RecallHit {
 // Cobertura da porta semântica (spec 78): top-60 do Vectorize. Com 30, nota
 // relevante fora da janela e sem match de keyword era inalcançável.
 const VECTOR_TOP_K = 60;
+
+// Abaixo disso o cosseno é "fraco" (mesma faixa da description); base do aviso weak_match.
+export const WEAK_MATCH_THRESHOLD = 0.6;
 
 // Equilíbrio leve por domínio (spec 78, adaptado): o pool já vem em ordem de
 // relevância; a cada bloco de DIVERSITY_BLOCK resultados, um domínio primário
@@ -224,6 +229,20 @@ export function registerRecall(server: any, env: Env, auth?: AuthContext): void 
         url: noteUrl(env, rest.id),
         score: scoreById.get(rest.id) ?? null,
       }));
+      // Aviso de busca fraca: nenhum score vetorial do pool chega ao limiar E nenhuma nota
+      // tem todas as palavras da consulta. Só sem domains_filter. A consulta extra roda
+      // apenas quando o vetor já veio fraco.
+      if (!input.domains_filter?.length && results.length > 0) {
+        const scores = pool.map((h) => scoreById.get(h.id)).filter((s): s is number => s !== undefined);
+        const best = scores.length ? Math.max(...scores) : null;
+        if ((best === null || best < WEAK_MATCH_THRESHOLD) && !(await ftsHasAllTerms(env, input.query, seePrivate))) {
+          return toolSuccess({
+            weak_match: true,
+            warning: `No strong match: best semantic score is ${best === null ? 'n/a' : best.toFixed(2)} (below ${WEAK_MATCH_THRESHOLD.toFixed(2)}) and no note contains every word of the query. Treat the results as loosely related, not as an answer: the vault probably has no note on this exact subject. For a person or company use search_contacts; for ongoing work use list_tasks with query.`,
+            results,
+          });
+        }
+      }
       return toolSuccess({ results });
     }) as any
   );
