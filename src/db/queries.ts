@@ -682,9 +682,9 @@ export function taskVisFilter(vis: TaskVisibility, p: string): { sql: string; bi
 // exploratória p/ dedupe por fragmento de título). Devolve TaskRow completo — o
 // list_tasks precisa de status/due/priority pra montar o card. Ver spec 15 item 1.
 export async function ftsSearchTasks(
-  env: Env, query: string, limit: number, vis: TaskVisibility
+  env: Env, query: string, limit: number, vis: TaskVisibility, mode: 'any' | 'all' = 'any'
 ): Promise<TaskRow[]> {
-  const safe = sanitizeFtsQuery(query, true);
+  const safe = sanitizeFtsQuery(query, true, mode === 'all' ? ' AND ' : ' OR ');
   if (!safe) return [];
   const cols = TASK_COLS.split(', ').map((c) => `n.${c}`).join(', ');
   // Visibilidade (specs 59 + 91): o caminho FTS de task (list_tasks?query) não pode

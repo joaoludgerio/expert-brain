@@ -9,7 +9,7 @@ import { isBlockedBatch } from '../../db/task-deps.js';
 import { formatBrtDateTime, relativeDue } from '../../util/time.js';
 
 const inputSchema = {
-  query: z.string().optional().describe('Optional full-text search over task title + body (prefix match). Runs ONLY over tasks and includes ALL statuses by default (searching also covers done/canceled, so dedup can see finished tasks). status/tag filters still apply on top.'),
+  query: z.string().optional().describe('Optional full-text search over task title + body (prefix match). Runs ONLY over tasks and includes ALL statuses by default (searching also covers done/canceled, so dedup can see finished tasks). status/tag filters still apply on top. Every word must match (prefix); when no task matches all of them, the search falls back to any word and the response says query_match: \'any_term\'.'),
   status: z.array(z.enum(TASK_STATUSES)).optional().describe("Filter by status (e.g. ['open'] or ['open','in_progress']). Default: open + in_progress. Passing ['done'] (or ['canceled']) returns closed tasks automatically — no need for include_closed — limited to the most recent N (by `limit`), not the full history."),
   include_closed: z.boolean().optional().describe('Also include done/canceled tasks (most recent first). Redundant when status already lists done/canceled or when query is set. Default false.'),
   tag: z.string().optional().describe('Only tasks carrying this tag (case-insensitive). Tag is a MULTI-valued, transversal label (e.g. a contact name, maquina:pc-principal) — for a single-valued folder use `project` instead.'),
@@ -18,14 +18,25 @@ const inputSchema = {
   assignee: z.string().optional().describe('Only tasks ASSIGNED to this user (responsible). Ref by user id (user_...), name (case-insensitive), or "me" (the profile linked to this credential — an agent\'s own queue). Unknown ref → empty result; "me" without a linked profile → error explaining how to link. Composes with the other filters. See list_users.'),
   available: z.boolean().optional().describe('Only tasks AVAILABLE to work on: not claimed, claim expired, or claimed by ME (spec 88); AND not blocked by an unfinished dependency (spec 93). An agent picking work should use assignee:"me" + available:true, then claim_task the chosen one. Composes with the other filters.'),
   awaiting_owner: z.boolean().optional().describe("Only tasks WAITING ON THE OWNER's decision (spec 88): the latest [bloqueio] comment has no owner reply after it. The owner's approval queue — replying in the thread clears the task from it. Composes with the other filters."),
-  limit: z.number().int().min(1).max(500).optional().describe('Max tasks to return (default 200).'),
+  limit: z.number().int().min(1).max(500).optional().describe('Max tasks to return (default 200; 20 when query is set).'),
 };
 
 const DESCRIPTION = `Lists tasks regardless of due date — including tasks WITHOUT a due date (which list_tasks_due_today never shows).
 
 This is the complete task view: by default returns all OPEN + IN-PROGRESS tasks (ordered by due date then priority). Pass \`query\` for full-text search over tasks (title+body, all statuses), \`status\` to filter (asking for ['done']/['canceled'] auto-includes closed tasks — no include_closed needed, capped to the most recent by \`limit\`), \`tag\` to scope by a transversal label (multi), \`project\` to scope by a folder (single-valued, resolves active+archived), \`limit\` to cap. \`project\` and \`tag\` compose with \`status\`/\`query\`.
 
-Use this to (a) see everything on the plate, (b) find or check if a task already exists BEFORE creating a new one (use \`query\` for dedup — it reaches finished tasks too), (c) pull everything in one project ("puxa as tarefas do projeto X"), (d) pull a user's queue with \`assignee\` — an agent instance lists ITS OWN work with \`assignee: 'me'\`, adding \`available: true\` to skip tasks another agent is already working (claim_task lease, spec 88), (e) pull the owner's APPROVAL QUEUE with \`awaiting_owner: true\` (tasks whose latest [bloqueio] comment has no owner reply). Each task returns id, title, status, priority, due (BRT) + "when", tags, project {id,label}|null, assignees [{id,name,type}], claim ({by,expires_at,expires_brt}|null — the ACTIVE work lease; null = free), comment_count, subtask_progress ({done,total}|null — checklist progress; items via get_task), blocked (true while any blocked_by dependency is not done/canceled, spec 93 — detail via get_task, edit via update_task_deps; a blocked task is excluded from available:true regardless of claim), url, updated_at. A task with \`stale: true\` (open/in-progress with no update for 60+ days) is likely dead weight — suggest the owner cancel it (update_task with status 'canceled') or reprioritize; never close it yourself without asking. Read-only. NOTE: tasks are intentionally OUT of recall()/the graph — this is the only text search over them.`;
+Use this to (a) see everything on the plate, (b) find or check if a task already exists BEFORE creating a new one (use \`query\` for dedup — it reaches finished tasks too), (c) pull everything in one project ("puxa as tarefas do projeto X"), (d) pull a user's queue with \`assignee\` — an agent instance lists ITS OWN work with \`assignee: 'me'\`, adding \`available: true\` to skip tasks another agent is already working (claim_task lease, spec 88), (e) pull the owner's APPROVAL QUEUE with \`awaiting_owner: true\` (tasks whose latest [bloqueio] comment has no owner reply). Each task returns id, title, status, priority, due (BRT) + "when", tags, project {id,label}|null, assignees [{id,name,type}], claim ({by,expires_at,expires_brt}|null — the ACTIVE work lease; null = free), comment_count, subtask_progress ({done,total}|null — checklist progress; items via get_task), blocked (true while any blocked_by dependency is not done/canceled, spec 93 — detail via get_task, edit via update_task_deps; a blocked task is excluded from available:true regardless of claim), url, updated_at. EMPTY FIELDS ARE OMITTED: an absent priority/due/when/project/claim/subtask_progress means none, absent overdue/stale/blocked means false, absent tags/assignees means [], absent comment_count means 0. With query the response also carries query_match ('all_terms' | 'any_term') and total_matches (before the limit cut, up to 200). A task with \`stale: true\` (open/in-progress with no update for 60+ days) is likely dead weight — suggest the owner cancel it (update_task with status 'canceled') or reprioritize; never close it yourself without asking. Read-only. NOTE: tasks are intentionally OUT of recall()/the graph — this is the only text search over them.`;
+
+// Busca textual: limite padrão menor e janela do FTS maior que o limite (os filtros rodam por cima).
+const QUERY_DEFAULT_LIMIT = 20;
+const QUERY_WINDOW = 200;
+
+// Campo vazio (null, false, 0, []) não sai: a description da tool diz o que a ausência significa.
+function dropEmpty<T extends Record<string, unknown>>(o: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(o).filter(([, v]) => !(v === null || v === false || v === 0 || (Array.isArray(v) && v.length === 0)))
+  ) as Partial<T>;
+}
 
 interface ListInput { query?: string; status?: string[]; include_closed?: boolean; tag?: string; project?: string; mentions_entity?: string; assignee?: string; available?: boolean; awaiting_owner?: boolean; limit?: number; }
 
@@ -48,7 +59,7 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
     },
     safeToolHandler(async (input: ListInput) => {
       const now = Date.now();
-      const limit = input.limit ?? 200;
+      const limit = input.limit ?? (input.query ? QUERY_DEFAULT_LIMIT : 200);
       // Visibilidade row-level (spec 91): o filtro roda no SQL de TODAS as bases deste
       // tool — sob tasks:assigned, o servidor restringe às atribuídas/mencionadas/
       // criadas-por-mim ANTES de qualquer filtro do cliente (assignee/status/etc só
@@ -58,10 +69,18 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
       const vis = visR.vis;
 
       let tasks: TaskRow[];
+      let queryMatch: 'all_terms' | 'any_term' | undefined;
       if (input.query) {
         // Busca textual sobre TASKS (título+corpo), cobre TODOS os status — dedup
         // precisa enxergar fechadas. Filtros de status/tag aplicam por cima.
-        tasks = await ftsSearchTasks(env, input.query, limit, vis);
+        // Primeiro exige todas as palavras; sem resultado, cai pra qualquer palavra.
+        const window = Math.max(limit, QUERY_WINDOW);
+        tasks = await ftsSearchTasks(env, input.query, window, vis, 'all');
+        queryMatch = 'all_terms';
+        if (tasks.length === 0) {
+          tasks = await ftsSearchTasks(env, input.query, window, vis, 'any');
+          queryMatch = 'any_term';
+        }
       } else {
         // base set: ativas (open+in_progress) + fechadas recentes quando pedidas.
         // Fechadas entram se include_closed OU se o status pedido inclui done/canceled
@@ -157,6 +176,7 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
       // serão descartados). Com filtro de tag: precisa das tags de todas pra filtrar,
       // então o slice vem depois. Ver spec 15 item 8.
       let tagsById: Map<string, string[]>;
+      let totalMatches = tasks.length;
       if (!input.tag) {
         tasks = tasks.slice(0, limit);
         tagsById = await getTagsForNotes(env, tasks.map((t) => t.id));
@@ -165,6 +185,7 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
         // Tag case-insensitive nos dois lados (a escrita já normaliza pra lowercase).
         const wanted = input.tag.trim().toLowerCase();
         tasks = tasks.filter((t) => (tagsById.get(t.id) ?? []).some((tag) => tag.toLowerCase() === wanted));
+        totalMatches = tasks.length;
         tasks = tasks.slice(0, limit);
       }
 
@@ -188,7 +209,7 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
       const items = tasks.map((t) => {
         const col = resolveTaskColumn(t, columns);
         const proj = t.project_id ? projectsById.get(t.project_id) ?? null : null;
-        return {
+        return dropEmpty({
           id: t.id,
           title: t.title,
           status: t.status,
@@ -217,10 +238,14 @@ export function registerListTasks(server: any, env: Env, auth?: AuthContext): vo
           blocked: blockedMap.get(t.id) ?? false,
           updated_at: t.updated_at,
           url: noteUrl(env, t.id),
-        };
+        });
       });
 
-      return toolSuccess({ count: items.length, tasks: items });
+      return toolSuccess({
+        count: items.length,
+        ...(input.query ? { query_match: queryMatch, total_matches: totalMatches } : {}),
+        tasks: items,
+      });
     }) as any
   );
 }

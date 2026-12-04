@@ -131,7 +131,7 @@ describe('list_tasks', () => {
     const byId = Object.fromEntries(p.tasks.map((t: any) => [t.id, t.stale]));
     expect(byId['velha-open']).toBe(true);
     expect(byId['velha-inprog']).toBe(true);
-    expect(byId['fresca']).toBe(false);
+    expect(byId['fresca']).toBeUndefined();
   });
 
   it('without a tag filter, getTagsForNotes is called only for sliced items', async () => {
@@ -155,6 +155,50 @@ describe('list_tasks', () => {
     const p = JSON.parse(res.content[0].text);
     const byId = Object.fromEntries(p.tasks.map((t: any) => [t.id, t.subtask_progress]));
     expect(byId['com-lista']).toEqual({ done: 1, total: 3 });
-    expect(byId['sem-lista']).toBeNull();
+    expect(byId['sem-lista']).toBeUndefined();
+  });
+  async function seedQ(id: string, title: string, status = 'open') {
+    const now = Date.now();
+    await insertTask(E, { id, title, body: 'corpo', tldr: 'x', domains: '["operations"]', status: status as any, due_at: null, priority: null, created_at: now, updated_at: now });
+  }
+
+  it('query exige todas as palavras (query_match all_terms)', async () => {
+    await seedQ('q1', 'Enviar relatório mensal');
+    await seedQ('q2', 'Relatório trimestral');
+    const p = JSON.parse((await reg().list_tasks({ query: 'relatório mensal' })).content[0].text);
+    expect(p.tasks.map((t: any) => t.id)).toEqual(['q1']);
+    expect(p.query_match).toBe('all_terms');
+  });
+
+  it('query sem task com todas as palavras cai pra qualquer palavra (any_term)', async () => {
+    await seedQ('q1', 'Enviar relatório mensal');
+    await seedQ('q2', 'Relatório trimestral');
+    const p = JSON.parse((await reg().list_tasks({ query: 'relatório palavraquenaoexiste' })).content[0].text);
+    expect(p.tasks.map((t: any) => t.id).sort()).toEqual(['q1', 'q2']);
+    expect(p.query_match).toBe('any_term');
+  });
+
+  it('query tem limite padrão 20 e total_matches; limit explícito vale', async () => {
+    for (let i = 0; i < 25; i++) await seedQ(`m${i}`, `Marcador comum ${i}`);
+    const p = JSON.parse((await reg().list_tasks({ query: 'marcador' })).content[0].text);
+    expect(p.count).toBe(20);
+    expect(p.total_matches).toBe(25);
+    const p2 = JSON.parse((await reg().list_tasks({ query: 'marcador', limit: 30 })).content[0].text);
+    expect(p2.count).toBe(25);
+  });
+
+  it('campos vazios saem do item; os sempre presentes ficam', async () => {
+    await seedQ('v1', 'Task vazia');
+    const p = JSON.parse((await reg().list_tasks({})).content[0].text);
+    const t = p.tasks.find((x: any) => x.id === 'v1');
+    for (const k of ['due_at', 'tags', 'subtask_progress', 'overdue', 'stale']) expect(t).not.toHaveProperty(k);
+    for (const k of ['id', 'title', 'status', 'updated_at', 'url']) expect(t).toHaveProperty(k);
+  });
+
+  it('sem query a resposta não tem query_match nem total_matches', async () => {
+    await seedQ('v1', 'Task vazia');
+    const p = JSON.parse((await reg().list_tasks({})).content[0].text);
+    expect(p).not.toHaveProperty('query_match');
+    expect(p).not.toHaveProperty('total_matches');
   });
 });

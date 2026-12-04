@@ -168,10 +168,10 @@ describe('claim_task (MCP)', () => {
 
     const all = parse(await reg(PAT_A).list_tasks({}));
     const byId = Object.fromEntries(all.tasks.map((t: any) => [t.id, t.claim]));
-    expect(byId['livre']).toBeNull();
+    expect(byId['livre']).toBeUndefined();
     expect(byId['minha'].by).toBe('user_a');
     expect(byId['dela'].by).toBe('user_b');
-    expect(byId['vencida']).toBeNull();
+    expect(byId['vencida']).toBeUndefined();
 
     const avail = parse(await reg(PAT_A).list_tasks({ available: true }));
     expect(avail.tasks.map((t: any) => t.id).sort()).toEqual(['livre', 'minha', 'vencida']);
@@ -190,8 +190,8 @@ describe('claim_task (MCP)', () => {
     const withBlockedFlag = parse(await reg(PAT_A).list_tasks({}));
     const byId = Object.fromEntries(withBlockedFlag.tasks.map((t: any) => [t.id, t.blocked]));
     expect(byId['bloqueada']).toBe(true);
-    expect(byId['bloqueadora']).toBe(false);
-    expect(byId['livre']).toBe(false);
+    expect(byId['bloqueadora']).toBeUndefined();
+    expect(byId['livre']).toBeUndefined();
 
     // bloqueadora fecha (some da base ativa open+in_progress) → a bloqueada volta a
     // aparecer em available.

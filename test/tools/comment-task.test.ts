@@ -84,6 +84,6 @@ describe('comment_task (MCP)', () => {
     const p = JSON.parse(res.content[0].text);
     const byId = Object.fromEntries(p.tasks.map((t: any) => [t.id, t.comment_count]));
     expect(byId['t1']).toBe(2);
-    expect(byId['t2']).toBe(0);
+    expect(byId['t2']).toBeUndefined();
   });
 });

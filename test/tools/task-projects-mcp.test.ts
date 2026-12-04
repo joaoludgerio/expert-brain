@@ -139,7 +139,7 @@ describe('list_tasks project filter + get_task/list_tasks incluem project', () =
     const lWith = l.tasks.find((t: any) => t.id === withP.id);
     const lWithout = l.tasks.find((t: any) => t.id === without.id);
     expect(lWith.project).toEqual({ id: 'proj_a', label: 'Alpha' });
-    expect(lWithout.project).toBeNull();
+    expect(lWithout).not.toHaveProperty('project');
   });
 });
 
