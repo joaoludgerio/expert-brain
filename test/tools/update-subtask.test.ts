@@ -42,9 +42,9 @@ describe('update_subtask (MCP — spec 38)', () => {
     await E.DB.exec('DELETE FROM notes');
   });
 
-  it('add cria itens em ordem e devolve checklist completo + progresso', async () => {
+  it('add cria itens em ordem e devolve os itens criados + progresso', async () => {
     await seedTask('t1');
-    const res = await reg(OWNER)({ task_id: 't1', add: ['spec 92', 'spec 93'] });
+    const res = await reg(OWNER)({ task_id: 't1', add: ['spec 92', 'spec 93'], full: true });
     expect(res.isError).toBeUndefined();
     const p = JSON.parse(res.content[0].text);
     expect(p.subtasks.map((s: any) => s.title)).toEqual(['spec 92', 'spec 93']);
@@ -59,7 +59,7 @@ describe('update_subtask (MCP — spec 38)', () => {
     const [a] = (await addTaskSubtasks(E, 't1', ['primeira', 'segunda'], null, 500)) as any[];
     const tool = reg(PAT_FULL);
 
-    const r1 = await tool({ task_id: 't1', check: [a.id, 'segunda'] });
+    const r1 = await tool({ task_id: 't1', check: [a.id, 'segunda'], full: true });
     expect(r1.isError).toBeUndefined();
     const p1 = JSON.parse(r1.content[0].text);
     expect(p1.subtask_progress).toEqual({ done: 2, total: 2 });
@@ -94,6 +94,42 @@ describe('update_subtask (MCP — spec 38)', () => {
     expect(row.c).toBe(0); // o add não passou — sem escrita parcial
   });
 
+  it('sem full devolve só changed/removed e o progresso', async () => {
+    await seedTask('t1');
+    const tool = reg(OWNER);
+    const add = JSON.parse((await tool({ task_id: 't1', add: ['a', 'b'] })).content[0].text);
+    expect(add.changed.map((s: any) => s.title)).toEqual(['a', 'b']);
+    expect(add.changed[0].id.startsWith('sub_')).toBe(true);
+    expect(add.removed).toEqual([]);
+    expect(add).not.toHaveProperty('subtasks');
+    expect(add.subtask_progress).toEqual({ done: 0, total: 2 });
+  });
+
+  it('check de 1 em 3 itens: changed tem só ele', async () => {
+    await seedTask('t1');
+    const [a] = (await addTaskSubtasks(E, 't1', ['x', 'y', 'z'], null, 500)) as any[];
+    const p = JSON.parse((await reg(OWNER)({ task_id: 't1', check: [a.id] })).content[0].text);
+    expect(p.changed).toHaveLength(1);
+    expect(p.changed[0].done).toBe(true);
+    expect(p.subtask_progress).toEqual({ done: 1, total: 3 });
+  });
+
+  it('remove devolve o id em removed e changed vazio', async () => {
+    await seedTask('t1');
+    const [a] = (await addTaskSubtasks(E, 't1', ['x', 'y'], null, 500)) as any[];
+    const p = JSON.parse((await reg(OWNER)({ task_id: 't1', remove: [a.id] })).content[0].text);
+    expect(p.removed).toEqual([a.id]);
+    expect(p.changed).toEqual([]);
+  });
+
+  it('full true traz subtasks inteira e changed', async () => {
+    await seedTask('t1');
+    const [a] = (await addTaskSubtasks(E, 't1', ['x', 'y'], null, 500)) as any[];
+    const p = JSON.parse((await reg(OWNER)({ task_id: 't1', check: [a.id], full: true })).content[0].text);
+    expect(p.subtasks).toHaveLength(2);
+    expect(p.changed).toHaveLength(1);
+  });
+
   it('remove exige ID (título em remove → erro); retitle renomeia', async () => {
     await seedTask('t1');
     const [a, b] = (await addTaskSubtasks(E, 't1', ['renomear', 'remover'], null, 500)) as any[];
@@ -106,6 +142,7 @@ describe('update_subtask (MCP — spec 38)', () => {
       task_id: 't1',
       remove: [b.id],
       retitle: [{ id: a.id, title: 'renomeada' }],
+      full: true,
     });
     expect(ok.isError).toBeUndefined();
     const p = JSON.parse(ok.content[0].text);

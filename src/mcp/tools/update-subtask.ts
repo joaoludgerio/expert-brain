@@ -34,6 +34,8 @@ const inputSchema = {
     title: z.string().min(1).max(200).describe('The new title (1-200 chars).'),
   })).max(50).optional()
     .describe('Items to RENAME: { id, title }.'),
+  full: z.boolean().optional()
+    .describe('true also returns the WHOLE checklist in `subtasks`. Default false: only the items touched by this call come back.'),
 };
 
 const DESCRIPTION = `Edits the CHECKLIST (subtasks) of a task: add, check/uncheck, rename and remove items — one call covers the whole cycle.
@@ -44,7 +46,7 @@ ALL refs are resolved BEFORE anything is written: one invalid/ambiguous ref abor
 
 Checklist edits never touch the task's updated_at (they won't conflict with a concurrent update_task using expected_updated_at), and completing a task does NOT auto-check its checklist. Every mutation is logged in the task's activity history.
 
-Returns { task_id, subtasks: [{id, title, done, position, done_by, done_at}], subtask_progress: {done, total}, url }.`;
+Returns { task_id, changed: [{id, title, done, position, done_by, done_at}] (only the items added/checked/unchecked/renamed by this call, after the write), removed: [ids], subtask_progress: {done, total}, url }. Pass full: true to also get the whole checklist in \`subtasks\`.`;
 
 interface RetitleRef { id: string; title: string }
 interface UpdateSubtaskInput {
@@ -54,6 +56,7 @@ interface UpdateSubtaskInput {
   uncheck?: string[];
   remove?: string[];
   retitle?: RetitleRef[];
+  full?: boolean;
 }
 
 // Resolve uma ref (id 'sub_...' OU título exato) contra o checklist atual.
@@ -161,6 +164,7 @@ export function registerUpdateSubtask(server: any, env: Env, auth?: AuthContext)
       const actor = auth ? writeActor(auth) : null;
       const now = Date.now();
       const activity: TaskActivityInput[] = [];
+      const touched = new Set<string>();   // ids que o retorno `changed` mostra
 
       if (addTitles.length > 0) {
         const created = await addTaskSubtasks(env, input.task_id, addTitles, actor, now);
@@ -168,18 +172,22 @@ export function registerUpdateSubtask(server: any, env: Env, auth?: AuthContext)
           // Corrida entre a checagem acima e a escrita — mesma mensagem do cap.
           return toolError(`Checklist limit of ${MAX_SUBTASKS_PER_TASK} reached while adding. Re-read with get_task and retry.`);
         }
+        for (const s of created) touched.add(s.id);
         for (const s of created) activity.push({ field: 'subtask', old_value: 'adicionada', new_value: s.title.slice(0, SUBTASK_LOG_MAX) });
       }
       for (const s of toCheck) {
         await setSubtaskDone(env, input.task_id, s.id, true, actor, now);
+        touched.add(s.id);
         activity.push({ field: 'subtask', old_value: 'concluída', new_value: s.title.slice(0, SUBTASK_LOG_MAX) });
       }
       for (const s of toUncheck) {
         await setSubtaskDone(env, input.task_id, s.id, false, actor, now);
+        touched.add(s.id);
         activity.push({ field: 'subtask', old_value: 'reaberta', new_value: s.title.slice(0, SUBTASK_LOG_MAX) });
       }
       for (const { sub, title } of toRetitle) {
         await retitleSubtask(env, input.task_id, sub.id, title);
+        touched.add(sub.id);
         activity.push({ field: 'subtask', old_value: 'renomeada', new_value: title.slice(0, SUBTASK_LOG_MAX) });
       }
       for (const s of toRemove) {
@@ -191,7 +199,9 @@ export function registerUpdateSubtask(server: any, env: Env, auth?: AuthContext)
       const after = await listTaskSubtasks(env, input.task_id);
       return toolSuccess({
         task_id: input.task_id,
-        subtasks: after.map(subView),
+        changed: after.filter((s) => touched.has(s.id)).map(subView),
+        removed: toRemove.map((s) => s.id),
+        ...(input.full ? { subtasks: after.map(subView) } : {}),
         subtask_progress: subtaskProgress(after),
         url: noteUrl(env, input.task_id),
       });
